@@ -321,34 +321,34 @@ function drawDoorLeft(sx,sy,bw,bhh,color,darken=false){
 // Post-and-rail fence for the barracks yard: round-capped posts plus two
 // rails strung along each polyline (drawn in two passes so props can
 // stand in front of the back edge but behind the front edges).
-function drawBarracksFence(posts, railPaths, darken){
+function drawBarracksFence(posts, railPaths, darken, k = 1){   // k: the art's scale (posts, rails, their bodies' widths)
   let postC = darken ? darkenColor(WOOD.post) : WOOD.post;
   posts.forEach(p=>{
-    X.strokeStyle='#000';X.lineWidth=3;X.lineCap='round';
-    X.beginPath();X.moveTo(p.x,p.y);X.lineTo(p.x,p.y-9);X.stroke();
-    X.strokeStyle=postC;X.lineWidth=1.4;
-    X.beginPath();X.moveTo(p.x,p.y);X.lineTo(p.x,p.y-9);X.stroke();
+    X.strokeStyle='#000';X.lineWidth=1.4*k+1.6;X.lineCap='round';
+    X.beginPath();X.moveTo(p.x,p.y);X.lineTo(p.x,p.y-9*k);X.stroke();
+    X.strokeStyle=postC;X.lineWidth=1.4*k;
+    X.beginPath();X.moveTo(p.x,p.y);X.lineTo(p.x,p.y-9*k);X.stroke();
     X.lineCap='butt';
   });
-  [3.5,7].forEach(h=>{
+  [3.5*k,7*k].forEach(h=>{
     railPaths.forEach(path=>{
-      X.strokeStyle='#000';X.lineWidth=2.2;
+      X.strokeStyle='#000';X.lineWidth=0.9*k+1.3;
       X.beginPath();path.forEach((p,i)=>i?X.lineTo(p.x,p.y-h):X.moveTo(p.x,p.y-h));X.stroke();
-      X.strokeStyle=postC;X.lineWidth=0.9;
+      X.strokeStyle=postC;X.lineWidth=0.9*k;
       X.beginPath();path.forEach((p,i)=>i?X.lineTo(p.x,p.y-h):X.moveTo(p.x,p.y-h));X.stroke();
     });
   });
 }
 
 // The Dark barracks' stockade: sharpened stakes (back to front), one lashing rail across them.
-function drawBarracksStakes(pts, railPaths, h, railH, darken){
-  const postC = darken ? darkenColor(WOOD.post) : WOOD.post, w = 1.3;
-  X.strokeStyle = '#000'; X.lineWidth = 2.2;
+function drawBarracksStakes(pts, railPaths, h, railH, darken, k = 1){   // k: the art's scale (h, railH come scaled)
+  const postC = darken ? darkenColor(WOOD.post) : WOOD.post, w = 1.3 * k;
+  X.strokeStyle = '#000'; X.lineWidth = 0.9 * k + 1.3;
   railPaths.forEach(path => { X.beginPath(); path.forEach((p, i) => i ? X.lineTo(p.x, p.y - railH) : X.moveTo(p.x, p.y - railH)); X.stroke(); });
-  X.strokeStyle = postC; X.lineWidth = 0.9;
+  X.strokeStyle = postC; X.lineWidth = 0.9 * k;
   railPaths.forEach(path => { X.beginPath(); path.forEach((p, i) => i ? X.lineTo(p.x, p.y - railH) : X.moveTo(p.x, p.y - railH)); X.stroke(); });
   X.fillStyle = postC; X.strokeStyle = '#000'; X.lineWidth = 1; X.lineJoin = 'round';
-  for (const p of pts) { X.beginPath(); X.moveTo(p.x - w, p.y + 0.5); X.lineTo(p.x - w, p.y - h + 2.2); X.lineTo(p.x, p.y - h); X.lineTo(p.x + w, p.y - h + 2.2); X.lineTo(p.x + w, p.y + 0.5); X.closePath(); X.fill(); X.stroke(); }
+  for (const p of pts) { X.beginPath(); X.moveTo(p.x - w, p.y + 0.5 * k); X.lineTo(p.x - w, p.y - h + 2.2 * k); X.lineTo(p.x, p.y - h); X.lineTo(p.x + w, p.y - h + 2.2 * k); X.lineTo(p.x + w, p.y + 0.5 * k); X.closePath(); X.fill(); X.stroke(); }
 }
 
 // Mirror of drawDoorLeft: skewed door flat against the Right Wall
@@ -549,7 +549,10 @@ function drawPennant(px,py,color,darken){
 }
 
 // Draws animated chimney smoke puffs
+// The near roof slope of each house as last drawn (screen points) — a wall run into it redraws the roof over its end.
+const houseRoof2D = new WeakMap();
 function drawChimneySmoke(cx,cy){
+  if (window._roofRedraw) return;   // (the roof redrawn over a wall: its smoke once is enough)
   X.fillStyle='rgba(180,180,180,0.4)';
   let smokeOffset = (animTick % 60) / 60;
   let syy = cy - smokeOffset * 18;
@@ -735,13 +738,52 @@ function wallTurned(like, x, y){
   for (const [dx, dy] of [[1, 0], [0, 1]]) { if (like(x+dx, y+dy) && !wallRung(like, x, y, dx, dy)) return false; if (like(x-dx, y-dy) && !wallRung(like, x-dx, y-dy, dx, dy)) return false; }
   return wallDiag(like, x, y, 1, -1) || wallDiag(like, x, y, 1, 1) || wallDiag(like, x, y, -1, 1) || wallDiag(like, x, y, -1, -1);
 }
+// A wall piece's run STOPS against what stands its way (dx, dy) — the map's edge, or a building that isn't a wall-like
+// neighbour — met head on: straight on into it, or a run's last piece; never by a run passing alongside (it would stub
+// into every tile it passes). at(x, y): what stands there. Both views: how far past the tile's edge the stretch runs on
+// to the face there (bldFaceIn; 0 at the edge), else -1 — and -1 where the building has no face near its edge to meet.
+function wallStop(like, at, x, y, dx, dy){
+  const off = wallOffMap(x, y, dx, dy), n = off ? null : at(x + dx, y + dy);
+  if (!off && (!n || like(x + dx, y + dy))) return -1;
+  if (!like(x - dx, y - dy) && (like(x + dy, y + dx) || like(x - dy, y - dx))) return -1;
+  return n ? bldFaceIn(n, x, y, dx, dy) : 0;
+}
+const WALL_FACE_MAX = 0.15;   // (deeper in — a camp's shed or shaft, the mill's tower — it would cross the building's open ground)
+// A straight run's last piece stopping that way has its end post out at the face, flush against it: { dx, dy, o } — o
+// the post's centre off the piece's (tiles), t its half width. (Not at a corner or a junction: its post holds those.)
+function wallStopShift(like, at, x, y, t){
+  for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const d = wallStop(like, at, x, y, dx, dy); if (d < 0) continue;
+    if (wallStopBare(like, at, x, y, dx, dy)) return null;
+    if (like(x + dy, y + dx) || like(x - dy, y - dx) || wallStop(like, at, x, y, -dx, -dy) >= 0) return null;
+    return { dx, dy, o: 0.5 + d - t }; }
+  return null;
+}
+// …but into a house, no post: the run goes on into its wall (a post against so small a building is clutter) — that
+// stop counts as a join (wallBare's cj).
+const WALL_STOP_BARE = new Set(['HOUSE']);
+function wallStopBare(like, at, x, y, dx, dy){ if (wallOffMap(x, y, dx, dy)) return false; const n = at(x + dx, y + dy);
+  return !!n && WALL_STOP_BARE.has(n.btype) && wallStop(like, at, x, y, dx, dy) >= 0; }
+// A wall piece's way (dx, dy) off the map.
+function wallOffMap(x, y, dx, dy){ const ox = x + dx, oy = y + dy; return ox < 0 || oy < 0 || ox >= MAP || oy >= MAP; }
+// How far inside its footprint building b's face stands where a wall piece on (x, y) meets it, heading (dx, dy): the
+// nearest of its solid parts (buildingSolidBlocks) the wall's width touches; -1 if none (a court, a yard, a farm) or
+// that stands deeper than WALL_FACE_MAX.
+const WALL_HALF_T = 0.14;   // (a stone wall's half thickness, in tiles)
+function bldFaceIn(b, x, y, dx, dy){
+  const c = dx ? y + 0.5 : x + 0.5; let d = 0.5, hit = false;
+  for (const [P, , canopy] of buildingSolidBlocks(b)) { if (canopy) continue;
+    const us = P.map(q => q[0]), vs = P.map(q => q[1]), u0 = Math.min(...us), u1 = Math.max(...us), v0 = Math.min(...vs), v1 = Math.max(...vs);
+    if ((dx ? v1 : u1) <= c - WALL_HALF_T || (dx ? v0 : u0) >= c + WALL_HALF_T) continue;
+    hit = true; d = Math.min(d, Math.max(0, dx > 0 ? u0 - x - 1 : dx < 0 ? x - u1 : dy > 0 ? v0 - y - 1 : y - v1)); }
+  return hit && d <= WALL_FACE_MAX ? d : -1;
+}
 // A WALL piece in the middle of a straight run — two joins, opposite each other — has no post: the wall runs through.
 // Posts stand at a run's ends, its corners and its junctions — and, on a FORTIFIED stone wall (the Fortified Wall
 // tech: 'stonef'), on every piece: a run of bastions is part of that tech's look (wallPostless).
-function wallBare(like, x, y){
+function wallBare(like, x, y, cj){
   if (!like(x, y)) return false;
   let n = 0, sx = 0, sy = 0;
-  for (const [dx, dy] of [[1, 0], [0, 1]]) for (const s of [1, -1]) if (like(x + s*dx, y + s*dy) && !(s > 0 ? wallRung(like, x, y, dx, dy) : wallRung(like, x - dx, y - dy, dx, dy))) { n++; sx += s*dx; sy += s*dy; }
+  for (const [dx, dy] of [[1, 0], [0, 1]]) for (const s of [1, -1]) if ((like(x + s*dx, y + s*dy) && !(s > 0 ? wallRung(like, x, y, dx, dy) : wallRung(like, x - dx, y - dy, dx, dy))) || (cj && cj(s*dx, s*dy))) { n++; sx += s*dx; sy += s*dy; }
   for (const [dx, dy] of [[1, -1], [1, 1], [-1, 1], [-1, -1]]) if (wallDiag(like, x, y, dx, dy)) { n++; sx += dx; sy += dy; }
   return n === 2 && sx === 0 && sy === 0;
 }
@@ -769,8 +811,9 @@ function wallMitre(x, y, ux, uy){
   const v = c.find(d => d[0] * ux + d[1] * uy === 0);   // the other wall's way
   return v ? ((ux ? v[1] : v[0]) > 0 ? 1 : -1) : 0;
 }
-function wallPostless(b, like){ return !!b && isWallBtype(b.btype) && wallMatOf(b) !== 'stonef' && wallBare(like, b.x, b.y); }
-function _wlBare(x, y){ return wallPostless(getConnectedBuilding(x, y), _wlLike) && !wallIsGatePost(x, y); }
+function wallPostless(b, like, cj){ return !!b && isWallBtype(b.btype) && wallMatOf(b) !== 'stonef' && wallBare(like, b.x, b.y, cj); }
+function _wlStop(x, y, dx, dy){ return wallStop(_wlLike, getConnectedBuilding, x, y, dx, dy); }
+function _wlBare(x, y){ return wallPostless(getConnectedBuilding(x, y), _wlLike, (dx, dy) => wallStopBare(_wlLike, getConnectedBuilding, x, y, dx, dy)) && !wallIsGatePost(x, y); }
 // A gate on a diagonal run (one tile: gateDiagRun, js/core.js) at (x, y): its run, 1 or 2 — else 0.
 function diagGateAt(x, y){ const b = getConnectedBuilding(x, y); return b && isGateBtype(b.btype) && (b.w || 1) === 1 && (b.h || 1) === 1 ? gateDiagRun(x, y, _wlLike) : 0; }
 // The wall piece at (x, y) stands under such a gate's post (the gate draws the post, and the door to it).
@@ -846,16 +889,22 @@ function wallPiece(x, y, mat){
   // corner on the BACK one — outlines coincide instead of doubling. At a tower's or a gate post's: POST_AT from its centre.
   const dPost = lthick * Math.sqrt(5) / 2, POST_AT = 8, FLUSH = 0.01;
   const rise = wlRise(x, y, x, y), wallH = 14 * rise;
-  // How the piece ends toward (dx, dy): 0 — no neighbour; 1 — at the tile's edge; 2 — at the neighbour's post.
-  const end = (dx, dy) => { const n = getConnectedBuilding(x + dx, y + dy); if (!isWallLike(n)) return 0;
+  // How the piece ends toward (dx, dy): 0 — no neighbour; 1 — at the tile's edge; 2 — at the neighbour's post; 3 — at
+  // what it stops against (wallStop: a building's face, the map's edge).
+  const end = (dx, dy) => { const n = getConnectedBuilding(x + dx, y + dy); if (!isWallLike(n)) return _wlStop(x, y, dx, dy) >= 0 ? 3 : 0;
     if (isWallBtype(n.btype)) return 1; if (!isGateBtype(n.btype)) return 2;
     const len = Math.max(n.w || 1, n.h || 1), i = (n.w || 1) >= (n.h || 1) ? x + dx - n.x : y + dy - n.y; return i === 0 || i === len - 1 ? 2 : 1; };
   // …and its trim there: at an edge it runs on into the neighbour's stretch (0: lapped, no end line) when that stands
   // as high as this; else it ends flush, its end drawn (a piece going up beside a finished one).
-  const trim = (dx, dy, k) => k === 2 ? POST_AT : k === 1 && isWallBtype(getConnectedBuilding(x + dx, y + dy).btype) && wlRise(x + dx, y + dy, x + dx, y + dy) === rise ? 0 : FLUSH;
-  const N = end(0, -1), S = end(0, 1), W = end(-1, 0), E = end(1, 0), bare = _wlBare(x, y), plain = !bare;
+  const trim = (dx, dy, k) => k === 2 ? POST_AT : k === 3 ? FLUSH : k === 1 && isWallBtype(getConnectedBuilding(x + dx, y + dy).btype) && wlRise(x + dx, y + dy, x + dx, y + dy) === rise ? 0 : FLUSH;
+  // A run's last piece stopping against something: its post out at the face (wallStopShift) — drawn about there, the
+  // stretch behind it run on by as much, none past it.
+  const sh = wallStopShift(_wlLike, getConnectedBuilding, x, y, pw / 64), shk = sh ? sh.dx + ',' + sh.dy + ',' + sh.o.toFixed(3) : '';
+  const end1 = (dx, dy) => sh && dx === sh.dx && dy === sh.dy ? 0 : end(dx, dy);
+  const N = end1(0, -1), S = end1(0, 1), W = end1(-1, 0), E = end1(1, 0), bare = _wlBare(x, y), plain = !bare;
   const tN = trim(0, -1, N), tS = trim(0, 1, S), tW = trim(-1, 0, W), tE = trim(1, 0, E);
   const art = (sx, sy, tc, darken, lift, pillar = true, links = true) => {
+    if (sh) { const ox = (sh.dx - sh.dy) * 32 * sh.o, oy = (sh.dx + sh.dy) * 16 * sh.o, L = lift; sx += ox; sy += oy; if (L) lift = (px, py) => L(px + ox, py + oy); }
     const pcy = sy + 20 - pw / 2, ly = sy + 15.5;   // the post's centre on the ground; the stretches' line
     // A stretch along the tile step (vx, vy), from s0 to s1 tiles off the piece's centre (drawn toward the viewer:
     // drawWallLink's near end is its last).
@@ -863,14 +912,14 @@ function wallPiece(x, y, mat){
     // which is seen through)
     const run = (vx, vy, s0, s1, dA, dB, flush, flushEnd) => drawWallLink(sx + vx * s0, ly + vy * s0, vx * (s1 - s0), vy * (s1 - s0), wallH, darken, dA, dB, null, tc, lthick, s1 === 1, mat,
       lift ? (ox, oy) => lift(ox + vx * s0, oy + vy * s0) : null, null, flush, flushEnd, [s0 + 0.5, s1 - s0]);
-    const far = k => k === 2 ? 1 : 0.5;
+    const far = (k, dx, dy) => (k === 2 ? 1 : k === 3 ? 0.5 + _wlStop(x, y, dx, dy) : 0.5) + (sh && dx === -sh.dx && dy === -sh.dy ? sh.o : 0);
     if (bare) {   // the run through: one stretch
-      if (links) { if (N && S) run(-32, 16, -far(N), far(S), tN, tS); else run(32, 16, -far(W), far(E), tW, tE); }
+      if (links) { if (N && S) run(-32, 16, -far(N, 0, -1), far(S, 0, 1), tN, tS); else run(32, 16, -far(W, -1, 0), far(E, 1, 0), tW, tE); }
       return;
     }
     // behind the post first, then the post, then what stands in front of it
-    if (links && N) run(-32, 16, -far(N), 0, tN, dPost);
-    if (links && W) run(32, 16, -far(W), 0, tW, dPost);
+    if (links && N) run(-32, 16, -far(N, 0, -1), 0, tN, dPost);
+    if (links && W) run(32, 16, -far(W, -1, 0), 0, tW, dPost);
     if (pillar) {
       if (lift) drawWallPost(sx, pcy, pw, pillarH, pf[0], pf[1], tc, darken, lift);
       else drawBuildingBlock(sx, sy + 20 - pw, pw, pw / 2, pillarH, pf[0], pf[1], 'flat', 0, tc, tc, darken, false, !isWood);
@@ -878,21 +927,21 @@ function wallPiece(x, y, mat){
     }
     // Stone: a stretch's face and the post's are one wall — the stretch arriving from behind is drawn again over the
     // join (clipped to it, below the walkway), run on a hair, with no line there…
-    if (pillar && links && !isWood) for (const [k, t, vx, ex] of [[W, tW, 32, -pw], [N, tN, -32, pw]]) { if (!k) continue;
+    if (pillar && links && !isWood) for (const [k, t, vx, ex, kd] of [[W, tW, 32, -pw, [-1, 0]], [N, tN, -32, pw, [0, -1]]]) { if (!k) continue;
       const P = (px, py, h) => [sx + px, pcy + py - h - (lift ? lift(px, py) : 0)], q = ex < 0 ? 1 : -1;
       X.save(); X.beginPath();
       [P(ex - 3 * q, -1.5, -1.5), P(ex + 2.4 * q, 1.2, -1.5), P(ex + 2.4 * q, 1.2, wallH - 0.3), P(ex - 3 * q, -1.5, wallH - 0.3)].forEach((c, i) => i ? X.lineTo(c[0], c[1]) : X.moveTo(c[0], c[1])); X.closePath(); X.clip();
-      run(vx, 16, -far(k), 0, t, dPost, false, true);
+      run(vx, 16, -far(k, ...kd), 0, t, dPost, false, true);
       X.restore();
     }
     if (!links) return;
     // …and the one leaving it has no line at the post — unless BOTH leave it: their faces meet in front of the post, in
     // a corner that keeps its line.
     const flush = !isWood && !(S && E);
-    if (S) run(-32, 16, 0, far(S), dPost, tS, flush);
-    if (E) run(32, 16, 0, far(E), dPost, tE, flush);
+    if (S) run(-32, 16, 0, far(S, 0, 1), dPost, tS, flush);
+    if (E) run(32, 16, 0, far(E, 1, 0), dPost, tE, flush);
   };
-  return { art, key: '' + N + S + W + E + (bare ? 1 : 0) + '|' + rise + '|' + tN + ',' + tS + ',' + tW + ',' + tE };
+  return { art, key: '' + N + S + W + E + (bare ? 1 : 0) + shk + '|' + rise + '|' + tN + ',' + tS + ',' + tW + ',' + tE };
 }
 // A stone block on any rectangle of ground (drawBuildingBlock's look — its light, its outline, its courses — which only
 // takes a square): at(u, v) → screen; its two seen faces, the left (along u at v1) and the right (along v at u1), and
@@ -1002,12 +1051,12 @@ const AGE_WALLS = [
 // The Town Center: its keep, and its two decks (lower; the yard in front is open). The barracks: its hall, not the
 // yard. A camp: its hut. None for a farm, or the market (open paving: its stalls cast their own). A site: its base only.
 const SHADOW_CAST = [0.5, -0.12];
-// The Castle, both views and its shadow: a courtyard ringed by curtain walls between four corner towers, the gatehouse
-// in the front-left wall, the keep standing free in the middle. Groups in the 2D's paint order (back to front: each
+// The Castle, both views and its shadow: a courtyard ringed by curtain walls between four corner towers, the keep
+// standing free in the middle. Groups in the 2D's paint order (back to front: each
 // before anything whose footprint lies past it in u or v), each of parts — b: [u0, v0, u1, v1] (tiles from the
 // footprint's corner, 4×4), y0..y1 (art px), and kind: 'shaft' (a tower: slits), 'crown' (its overhanging top), 'wall'
-// (a curtain: a wall walk behind merlons on its `edge` — the outside), 'gate' (the gatehouse: its arch), 'keep'
-// (windows), 'roof' (a team spire rising `rise` from y0). Crenellated: crown, wall (one edge), gate.
+// (a curtain: a wall walk behind merlons on its `edge` — the outside), 'keep'
+// (windows), 'roof' (a team spire rising `rise` from y0). Crenellated: crown, wall (one edge).
 const CASTLE_WALL_H = 28;
 // (a tower's arrow slits face the field only: its outward faces, by which corner it stands in)
 const CASTLE_TOWER = (u, v) => [{ b: [u + 0.04, v + 0.04, u + 0.96, v + 0.96], y0: 0, y1: 44, kind: 'shaft', out: [u ? 'x1' : 'x0', v ? 'z1' : 'z0'] }, { b: [u, v, u + 1, v + 1], y0: 44, y1: 51, kind: 'crown' }];
@@ -1018,9 +1067,7 @@ const CASTLE_PARTS = [
   [{ b: [1.35, 1.35, 2.65, 2.65], y0: 0, y1: 60, kind: 'keep' }, { b: [1.29, 1.29, 2.71, 2.71], y0: 60, y1: 67, kind: 'crown' }, { b: [1.45, 1.45, 2.55, 2.55], y0: 67, rise: 30, kind: 'roof' }],
   CASTLE_TOWER(0, 3), CASTLE_TOWER(3, 0),
   CASTLE_WALL([3.5, 0.96, 3.92, 3.04], 'u1'),
-  CASTLE_WALL([0.96, 3.5, 1.55, 3.92], 'v1'),
-  [{ b: [1.55, 3.36, 2.45, 4], y0: 0, y1: 38, kind: 'gate' }],
-  CASTLE_WALL([2.45, 3.5, 3.04, 3.92], 'v1'),
+  CASTLE_WALL([0.96, 3.5, 3.04, 3.92], 'v1'),
   CASTLE_TOWER(3, 3),
 ];
 // The Barracks, both views: on its compound grid (a along the hall, b across: hall walls b = ±13, a = ±30; the yard to
@@ -1054,14 +1101,19 @@ const SHAFT = (() => { const b0 = 0.05, wH = b0 + 0.34, Yr = wH + 0.2, H = 1.12,
 function shaftLift(clk){ const u = ((clk / SHAFT.cyc) % 1 + 1) % 1, e = v => v * v * (3 - 2 * v);   // the bucket's height 0..1: up, a pause, down, a pause
   return u < 0.42 ? e(u / 0.42) : u < 0.55 ? 1 : u < 0.95 ? 1 - e((u - 0.55) / 0.4) : 0; }
 function buildingShadowPolys(e){
+  return buildingSolidBlocks(e).map(([P, H]) => { const k = e.complete === false ? 0 : H; return k ? convexHull(P.concat(P.map(q => [q[0] + SHADOW_CAST[0] * k, q[1] + SHADOW_CAST[1] * k]))) : P; });
+}
+// A building's solid parts: [ground polygon (tiles), height (tiles), canopy] — its shadow's casters (buildingShadowPolys)
+// and the faces a wall stops against (bldFaceIn: never a canopy — cloth on posts, open below).
+function buildingSolidBlocks(e){
   if (e.btype === 'FARM') return [];
   const b = BLDGS[e.btype], w = e.w !== undefined ? e.w : b.w, h = e.h !== undefined ? e.h : b.h, x = e.x, y = e.y;   // (a gate is 1×3 or 3×1 as placed)
   const rect = (x0, y0, x1, y1) => [[x0, y0], [x1, y0], [x1, y1], [x0, y1]], bt = e.btype;
   let blocks;
   if (bt === 'MARKET') { const r = 21 / 64 + 0.045;   // its three stall tents (pov3d's MARKET: on the corner tiles, eaves 20px up)
-    blocks = [[0, 0], [0, w - 1], [w - 1, 0]].map(([tx, ty]) => [rect(x + tx + 0.5 - r, y + ty + 0.5 - r, x + tx + 0.5 + r, y + ty + 0.5 + r), 20 / ART_HPX]); }
+    blocks = [[0, 0], [0, w - 1], [w - 1, 0]].map(([tx, ty]) => [rect(x + tx + 0.5 - r, y + ty + 0.5 - r, x + tx + 0.5 + r, y + ty + 0.5 + r), 20 / ART_HPX, true]); }
   else if (bt === 'TC') blocks = [[rect(x, y, x + w / 2, y + h / 2), 1.6],   // (the keep)
-     [rect(x + w / 2, y, x + w, y + h / 2), 0.6], [rect(x, y + h / 2, x + w / 2, y + h), 0.6]];
+     [rect(x + w / 2, y, x + w, y + h / 2), 0.6, true], [rect(x, y + h / 2, x + w / 2, y + h), 0.6, true]];   // (its awnings: canopies)
   else if (bt === 'BARRACKS') { const k = w / 3; blocks = [[rect(x, y + 0.14 * k, x + 1.22 * k, y + 2.95 * k), 0.75]]; }   // (pov3d's hall, BP(±30, ∓13))
   else if (bt === 'LCAMP' && teamAge && isPlayerTeam(e.team) && teamAge[e.team] >= 1) blocks = [[rect(x + 0.36, y + 0.1, x + 0.94, y + 0.6), 0.75]];   // (its Feudal+ two-storey shed)
   else if (bt === 'MCAMP' && teamAge && isPlayerTeam(e.team) && teamAge[e.team] >= 1) { const S = SHAFT, R = S.hw + S.ov, cx = x + S.cx, cz = y + S.cz;   // (its shaft house: the roof, the head-frame)
@@ -1076,7 +1128,7 @@ function buildingShadowPolys(e){
     blocks = [[rect(a0[0] - P, a0[1] - P, a0[0] + P, a0[1] + P), 28 / ART_HPX], [rect(a1[0] - P, a1[1] - P, a1[0] + P, a1[1] + P), 28 / ART_HPX],
       [along ? rect(a0[0], a0[1] - d, a1[0], a1[1] + d) : rect(a0[0] - d, a0[1], a1[0] + d, a1[1]), 16 / ART_HPX]]; }
   else blocks = [[rect(x, y, x + w, y + h), 0.6]];
-  return blocks.map(([P, H]) => { const k = e.complete === false ? 0 : H; return k ? convexHull(P.concat(P.map(q => [q[0] + SHADOW_CAST[0] * k, q[1] + SHADOW_CAST[1] * k]))) : P; });
+  return blocks;
 }
 // A building's footprint as its selection takes it (both views' outline and click area), in tiles from its corner: the
 // whole, but a Town Center's open front court — under neither awning — is the ground's, and a tower takes none (its shape).
@@ -1088,9 +1140,13 @@ function footParts(e, w, h){ if (isTowerBtype(e.btype)) return [];   // (a tower
 // (none where a run passes straight through, bare). Heights from the art: a stretch 14px, a post 22px.
 const ART_HPX = HALF_TW * Math.SQRT2 * Math.sqrt(3) / 2;   // (the art's vertical px per tile: pov3d's HPX)
 function wallShadowBlocks(e){
-  const x = e.x, y = e.y, cx = x + 0.5, cy = y + 0.5, t = (e.btype === 'SWALL' ? 9 : 7) / 64, out = [];
-  for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const n = getConnectedBuilding(x + dx, y + dy); if (!isWallLike(n)) continue;
-    const r = isWallBtype(n.btype) ? 0.5 : 0.75;   // (a tower's or a gate's: on to its post)
+  const x = e.x, y = e.y, t = (e.btype === 'SWALL' ? 9 : 7) / 64, out = [], sh = wallStopShift(_wlLike, getConnectedBuilding, x, y, t);
+  const cx = x + 0.5 + (sh ? sh.dx * sh.o : 0), cy = y + 0.5 + (sh ? sh.dy * sh.o : 0);   // (the post's centre; the stretches from there)
+  for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const n = getConnectedBuilding(x + dx, y + dy), like = isWallLike(n);
+    // (a tower's or a gate's: on to its post; what it stops against: to that face — or, its post out there, none)
+    if (sh && dx === sh.dx && dy === sh.dy) continue;
+    const st = like ? -1 : _wlStop(x, y, dx, dy), r = like ? (isWallBtype(n.btype) ? 0.5 : 0.75) : st >= 0 ? 0.5 + st : 0;
+    if (!r) continue;
     const ex = cx + dx * r, ey = cy + dy * r;
     out.push([[[Math.min(cx, ex) - (dy ? t : 0), Math.min(cy, ey) - (dx ? t : 0)], [Math.max(cx, ex) + (dy ? t : 0), Math.min(cy, ey) - (dx ? t : 0)],
       [Math.max(cx, ex) + (dy ? t : 0), Math.max(cy, ey) + (dx ? t : 0)], [Math.min(cx, ex) - (dy ? t : 0), Math.max(cy, ey) + (dx ? t : 0)]], 14 / ART_HPX]); }
@@ -1351,6 +1407,15 @@ function drawRoofArchers2D(e, sx, sy, tcS, deck = { top: 60, inset: 38 / 48, dep
 // A Castle's garrison figure (render-units' castleYard) for drawPerson2D, its look the garrisoned villager's: up a
 // tower, with a bow (drawRoofArchers2D's), loosing with the volleys
 const yardFigs2D = new WeakMap();
+// A barracks' yard spearman (barracksCrew, render-units) drawn by the 2D person rig: a stand-in unit at his spot, on his
+// clock — walking, thrusting (his reload set so the swing lands on his t), or falling (his age as a corpse's)
+const yardSpear2D = new WeakMap();
+function drawYardSpear2D(c, f){
+  let o = yardSpear2D.get(f); if (!o) yardSpear2D.set(f, o = { id: -3e7 - c.e.id * 4 - f.i, type: 'unit', utype: 'spearman', path: [], facing: 1, hp: 1, carrying: 0 });
+  Object.assign(o, { team: c.team, x: f.x - 0.5, y: f.z - 0.5, dir: f.hd / (Math.PI / 4), __deathAge: f.kind === 'die' ? f.t : undefined, path: [] });
+  o.__act = f.kind === 'die' ? null : { kind: f.kind, t: f.t, opt: { unit: 'spearman', eq: soldierGear(o) } };
+  const p = mapToScreen(o.x, o.y); X.save(); X.translate(Math.round(p.sx), Math.round(p.sy + HALF_TH)); X.scale(UNIT_SCALE, UNIT_SCALE); drawPerson2D(o); X.restore();   // (a unit's size, where he stands)
+}
 function castleYardFig2D(e, f, Y){
   let figs = yardFigs2D.get(e); if (!figs) yardFigs2D.set(e, figs = new Map());
   let o = figs.get(f.id); if (!o) figs.set(f.id, o = { id: -1e7 - f.id, type: 'unit', path: [], facing: 1, hp: 1, carrying: 0 });   // (its own drawn state: not the parked villager's)
@@ -1609,6 +1674,7 @@ function drawBuilding(e, part = null){
         }
       });
     if (thatch) drawThatch2D(M2e, M1e, EB, EL, e.id, tc, darken);
+    if (!window._maskDraw && !window._ghostDraw) houseRoof2D.set(e, [M2e, M1e, EB, EL]);   // (a wall run into it redraws this over its end)
     // (no pennant — the house stays clean)
     // Big 3D brick chimney poking through the roof slope: an iso block
     // with two shaded faces, a wider cap slab, and a dark flue opening.
@@ -1651,26 +1717,19 @@ function drawBuilding(e, part = null){
     }
   }
   else if(e.btype==='BARRACKS'){
-    // The barracks art below is authored for the original 2x2 footprint (sx
-    // is the footprint's top screen corner, 32px = 2*HALF_TH above the
-    // centre; the hall/yard grid is pinned to those plot corners). For a
-    // larger footprint (now 3x3) scale the whole drawing up about the
-    // footprint centre and run the authored art unchanged against its 2x2
-    // reference corner — one source of truth for the compound geometry.
-    let bkS = b.w / 2;
-    let bkCx = sx, bkCy = sy + bhh; // footprint centre in screen space
-    sy = bkCy - 32;                 // authored 2x2 top corner
-    X.save();
-    X.translate(bkCx, bkCy); X.scale(bkS, bkS); X.translate(-bkCx, -bkCy);
-    bh = 32 * bkS; // scaled height, for overlays drawn after restore()
+    // Drawn at the screen's own scale. The compound is laid out on a grid authored in units of a 2×2 footprint
+    // (BARRACKS_ART, the 3D's BP too): k = its footprint over that — grid points and the art's sizes are ×k (and the
+    // widths of strokes that ARE a body: a post, a rail, a spear); ink outlines stay their own width.
+    const k = b.w / 2, bkCx = sx, bkCy = sy + bhh;   // (the footprint's centre)
+    bh = 32 * k;
     // The cavalry's horse (horseRig2D, the unit renderer's rig) standing three-quarter toward the yard's front (its head
     // and ears read; in profile the lowered white head ran into its neck), riderless, grazing on the
     // shared cycle (horseGrazePose, as the 3D yard); drawn a little smaller than a mount, as the yard's props are.
     let drawYardHorse=(hx,hy,knight,graze=false)=>{
       const P0=HORSE_PAL[knight?'knight':'scout'], C=darken?Object.fromEntries(Object.entries(P0).map(([k,v])=>[k,darkenColor(v)])):P0;
       const gp=graze&&visible?horseGrazePose(animTick/30,e.id*0.37%1):{neck:0,head:0,tail:0};
-      const rig=horseRig2D(0,{legs:[[0,0],[0,0],[0,0],[0,0]],bob:0,nod:0,tail:gp.tail*0.5},C,darken?darkenColor(tc):tc,gp,1.25);
-      X.save();X.translate(hx,hy);X.scale(1.05/1.35,1.05/1.35);rig.back();if(rig.front)rig.front();X.restore();
+      const rig=horseRig2D(0,{legs:[[0,0],[0,0],[0,0],[0,0]],bob:0,nod:0,tail:gp.tail*0.5},C,darken?darkenColor(tc):tc,gp,1.25/k);   // (its ink at its own width)
+      X.save();X.translate(hx,hy);X.scale(k*1.05/1.35,k*1.05/1.35);rig.back();if(rig.front)rig.front();X.restore();
     };
     // Shared compound geometry: everything (hall, yard, fence, props)
     // lives on one parallelogram grid. BP(a,b) maps a (along the NE long
@@ -1680,8 +1739,7 @@ function drawBuilding(e, part = null){
     // edge is parallel to the plot's front-left edge (1 unit inside), and
     // at b=51 the right front corner just meets the front-right edge.
     const bL=30, bD=13, bYF=51;
-    const bcx=sx-20, bcy=sy+23;
-    const BP=(a,b)=>({x:bcx+a+b, y:bcy-a/2+b/2});
+    const BP=(a,b)=>({x:bkCx+(a+b-20)*k, y:bkCy+(-a/2+b/2-9)*k});
 
     // 0. Training-yard pad FIRST (ground layer): a full-length
     // parallelogram running the hall's entire front, wall line to fence.
@@ -1711,9 +1769,8 @@ function drawBuilding(e, part = null){
     {
       // g=0: a ridge overhang past the gable planes projects to a ~1px black
       // sliver, so the roof ends exactly at the gable faces.
-      const L=30, D=13, wallH=24, roofH=12, g=0, BA=BARRACKS_ART;
-      const cx=sx-20, cy=sy+23;
-      const P=(a,b)=>({x:cx+a+b, y:cy-a/2+b/2});
+      const L=30, D=13, wallH=24*k, roofH=12*k, g=0, BA=BARRACKS_ART;
+      const P=BP;
       const up=(p,h)=>({x:p.x, y:p.y-h});
       const dk=c=>darken?darkenColor(c):c;
       let Wc=P(-L,-D), Sc=P(-L,D), Ec=P(L,D);
@@ -1733,7 +1790,7 @@ function drawBuilding(e, part = null){
       // while the ridge climbs 0.5/unit, so it shows as a strip above the
       // ridge. Eave at v=-(D+2).
       {
-        let bo={x:-(D+2), y:(D+2)*(roofH/D-0.5)};
+        let bo={x:-(D+2)*k, y:(D+2)*(12/D-0.5)*k};
         let rd=dk(thatchB ? THATCH_2D_DARK : tcD);
         X.fillStyle=rd;X.beginPath();
         X.moveTo(R1e.x,R1e.y);X.lineTo(R2e.x,R2e.y);
@@ -1783,19 +1840,19 @@ function drawBuilding(e, part = null){
           const c=LF(a,BA.shieldV);
           X.save();X.translate(c.x,c.y);X.transform(1,-0.5,0,1,0,0);X.scale(1,-1);
           X.fillStyle=dk(tcD);X.strokeStyle='#000';X.lineWidth=1;
-          X.beginPath();BARRACKS_SHIELD.forEach(([u,w],i)=>i?X.lineTo(u*BA.shieldR,w*BA.shieldR):X.moveTo(u*BA.shieldR,w*BA.shieldR));X.closePath();X.fill();X.stroke();
+          const sR=BA.shieldR*k;X.beginPath();BARRACKS_SHIELD.forEach(([u,w],i)=>i?X.lineTo(u*sR,w*sR):X.moveTo(u*sR,w*sR));X.closePath();X.fill();X.stroke();
           X.restore();
         }
       }
       // Roof: the visible front slope, eaves overhanging
-      let Se=up(P(-L-g,D+2), wallH-1.2), Ee=up(P(L+g,D+2), wallH-1.2);
+      let Se=up(P(-L-g,D+2), wallH-1.2*k), Ee=up(P(L+g,D+2), wallH-1.2*k);
       X.fillStyle=rl;X.strokeStyle='#000';X.lineWidth=1.3;
       X.beginPath();X.moveTo(R1e.x,R1e.y);X.lineTo(R2e.x,R2e.y);
       X.lineTo(Ee.x,Ee.y);X.lineTo(Se.x,Se.y);X.closePath();X.fill();X.stroke();
       drawShingles2D(R1e, R2e, Ee, Se);   // (a thatch is laid over them)
       if (thatchB) drawThatch2D(R1e, R2e, Ee, Se, e.id, tc, darken);
       // the team flag on the ridge's far end
-      if(e.complete && visible) drawWavingFlag(R2e.x, sy, 26, tc, tcD);
+      if(e.complete && visible) drawWavingFlag(R2e.x, bkCy-60*k+28, 26, tc, tcD, 22*k);   // (its pole's foot at the ridge's far end)
     }
 
     // Right-end fence edge FIRST so the yard props (horse especially)
@@ -1803,12 +1860,12 @@ function drawBuilding(e, part = null){
     // (Dark: a stockade of sharpened stakes; from Feudal the post-and-rail fence)
     const yardFence=(far)=>{
       if(ownerAge>0){
-        if(far) drawBarracksFence([BP(bL,26),BP(bL,38.5)],[[BP(bL,bD),BP(bL,bYF)]],darken);
-        else drawBarracksFence([BP(-bL,bD),BP(-bL,26),BP(-bL,38.5),BP(-bL,bYF),BP(-15,bYF),BP(0,bYF),BP(15,bYF),BP(bL,bYF)],[[BP(-bL,bD),BP(-bL,bYF),BP(bL,bYF)]],darken);
+        if(far) drawBarracksFence([BP(bL,26),BP(bL,38.5)],[[BP(bL,bD),BP(bL,bYF)]],darken,k);
+        else drawBarracksFence([BP(-bL,bD),BP(-bL,26),BP(-bL,38.5),BP(-bL,bYF),BP(-15,bYF),BP(0,bYF),BP(15,bYF),BP(bL,bYF)],[[BP(-bL,bD),BP(-bL,bYF),BP(bL,bYF)]],darken,k);
         return;
       }
       const BA=BARRACKS_ART, pts=BA.stakes.filter(([A])=>(A===bL)===far).map(([A,B])=>BP(A,B)).sort((p,q)=>p.y-q.y||p.x-q.x);
-      drawBarracksStakes(pts, far?[[BP(bL,bD),BP(bL,bYF)]]:[[BP(-bL,bD),BP(-bL,bYF),BP(bL,bYF)]], BA.stakeH, BA.stakeRail, darken);
+      drawBarracksStakes(pts, far?[[BP(bL,bD),BP(bL,bYF)]]:[[BP(-bL,bD),BP(-bL,bYF),BP(bL,bYF)]], BA.stakeH*k, BA.stakeRail*k, darken, k);
     };
     yardFence(true);
 
@@ -1823,14 +1880,14 @@ function drawBuilding(e, part = null){
       let hx2=hpH.x, hy2=hpH.y;
       X.fillStyle=hayC;X.strokeStyle='#000';X.lineWidth=1;
       X.beginPath();
-      X.moveTo(hx2-5,hy2);
-      X.quadraticCurveTo(hx2-3.6,hy2-5,hx2,hy2-5.3);
-      X.quadraticCurveTo(hx2+3.6,hy2-5,hx2+5,hy2);
-      X.ellipse(hx2,hy2,5,2,0,0,Math.PI);
+      X.moveTo(hx2-5*k,hy2);
+      X.quadraticCurveTo(hx2-3.6*k,hy2-5*k,hx2,hy2-5.3*k);
+      X.quadraticCurveTo(hx2+3.6*k,hy2-5*k,hx2+5*k,hy2);
+      X.ellipse(hx2,hy2,5*k,2*k,0,0,Math.PI);
       X.closePath();X.fill();X.stroke();
       X.save();X.strokeStyle='rgba(0,0,0,0.3)';X.lineWidth=0.7;
-      X.beginPath();X.moveTo(hx2-2.6,hy2-1.4);X.lineTo(hx2-0.9,hy2-3.6);
-      X.moveTo(hx2+0.9,hy2-3.8);X.lineTo(hx2+2.6,hy2-1.4);X.stroke();
+      X.beginPath();X.moveTo(hx2-2.6*k,hy2-1.4*k);X.lineTo(hx2-0.9*k,hy2-3.6*k);
+      X.moveTo(hx2+0.9*k,hy2-3.8*k);X.lineTo(hx2+2.6*k,hy2-1.4*k);X.stroke();
       X.restore();
       drawYardHorse(hp0.x, hp0.y, ownerAge >= 2, true); // grazing at the haystack
     }
@@ -1840,67 +1897,60 @@ function drawBuilding(e, part = null){
     // is replaced by the archery target / spear rack / horse gear.
     let drawDummy=(pt)=>{
       let dxp=pt.x, dyp=pt.y;
-      X.strokeStyle='#000';X.lineWidth=2.8;X.lineCap='round';
-      X.beginPath();X.moveTo(dxp,dyp);X.lineTo(dxp,dyp-13);X.stroke();
-      X.beginPath();X.moveTo(dxp-6,dyp-9.5);X.lineTo(dxp+6,dyp-9.5);X.stroke();
-      X.strokeStyle=darken ? darkenColor('#8a6a4a') : '#8a6a4a';X.lineWidth=1.4;
-      X.beginPath();X.moveTo(dxp,dyp);X.lineTo(dxp,dyp-13);X.stroke();
-      X.beginPath();X.moveTo(dxp-6,dyp-9.5);X.lineTo(dxp+6,dyp-9.5);X.stroke();
+      const pole=()=>{X.beginPath();X.moveTo(dxp,dyp);X.lineTo(dxp,dyp-13*k);X.moveTo(dxp-6*k,dyp-9.5*k);X.lineTo(dxp+6*k,dyp-9.5*k);X.stroke();};
+      X.strokeStyle='#000';X.lineWidth=1.4*k+1.4;X.lineCap='round';pole();
+      X.strokeStyle=darken ? darkenColor('#8a6a4a') : '#8a6a4a';X.lineWidth=1.4*k;pole();
       X.lineCap='butt';
       X.fillStyle=darken ? darkenColor('#c8ab7a') : '#c8ab7a'; // burlap torso
       X.strokeStyle='#000';X.lineWidth=1;
-      X.beginPath();X.ellipse(dxp,dyp-6,3.2,4.2,0,0,Math.PI*2);X.fill();X.stroke();
+      X.beginPath();X.ellipse(dxp,dyp-6*k,3.2*k,4.2*k,0,0,Math.PI*2);X.fill();X.stroke();
       X.fillStyle=darken ? darkenColor('#e8c04a') : '#e8c04a'; // straw head
-      X.beginPath();X.arc(dxp,dyp-14.5,2.6,0,Math.PI*2);X.fill();X.stroke();
+      X.beginPath();X.arc(dxp,dyp-14.5*k,2.6*k,0,Math.PI*2);X.fill();X.stroke();
     };
-    if(ownerAge === 0){ drawDummy(BP(-12,32)); drawDummy(BP(12,32)); }
-    else drawDummy(BP(0,30));
+    for(const [A,B] of barracksDummies(ownerAge)) drawDummy(BP(A,B));
 
     // Archery target: round straw butt on an A-frame stand — the ARCHER
     // tell, so it only appears once archers unlock at Feudal
     if(ownerAge >= 1){
       let tp0=BP(-15,40); // open front-left ground, nothing crowding it
       let tgx=tp0.x, tgy=tp0.y;
-      X.strokeStyle='#000000';X.lineWidth=1.8;X.lineCap='round';
-      X.beginPath();X.moveTo(tgx-3.2,tgy);X.lineTo(tgx,tgy-7);X.moveTo(tgx+3.2,tgy);X.lineTo(tgx,tgy-7);X.stroke();
-      X.strokeStyle=darken ? darkenColor(WOOD.post) : WOOD.post;X.lineWidth=1;
-      X.beginPath();X.moveTo(tgx-3.2,tgy);X.lineTo(tgx,tgy-7);X.moveTo(tgx+3.2,tgy);X.lineTo(tgx,tgy-7);X.stroke();
+      const legs=()=>{X.beginPath();X.moveTo(tgx-3.2*k,tgy);X.lineTo(tgx,tgy-7*k);X.moveTo(tgx+3.2*k,tgy);X.lineTo(tgx,tgy-7*k);X.stroke();};
+      X.strokeStyle='#000000';X.lineWidth=k+0.8;X.lineCap='round';legs();
+      X.strokeStyle=darken ? darkenColor(WOOD.post) : WOOD.post;X.lineWidth=k;legs();
       X.lineCap='butt';
       X.strokeStyle='#000000';X.lineWidth=1;
       X.fillStyle=darken ? darkenColor('#e8c04a') : '#e8c04a'; // straw butt
-      X.beginPath();X.arc(tgx,tgy-9,4.4,0,Math.PI*2);X.fill();X.stroke();
+      X.beginPath();X.arc(tgx,tgy-9*k,4.4*k,0,Math.PI*2);X.fill();X.stroke();
       X.fillStyle=darken ? darkenColor('#f5f2e9') : '#f5f2e9';
-      X.beginPath();X.arc(tgx,tgy-9,2.8,0,Math.PI*2);X.fill();X.stroke();
+      X.beginPath();X.arc(tgx,tgy-9*k,2.8*k,0,Math.PI*2);X.fill();X.stroke();
       X.fillStyle=darken ? darkenColor('#c03a2b') : '#c03a2b';
-      X.beginPath();X.arc(tgx,tgy-9,1.3,0,Math.PI*2);X.fill();X.stroke();
+      X.beginPath();X.arc(tgx,tgy-9*k,1.3*k,0,Math.PI*2);X.fill();X.stroke();
 
       // Spear rack (the SPEARMAN tell, also Feudal): two spears leaning
       // on a low rail at the front-left fence
       let rp0=BP(-15,26); // open ground, 10 units clear of the left fence
       let rx=rp0.x, ry=rp0.y;
-      X.strokeStyle='#000';X.lineWidth=2;X.lineCap='round';
-      X.beginPath();X.moveTo(rx-4,ry);X.lineTo(rx-4,ry-6);X.moveTo(rx+4,ry);X.lineTo(rx+4,ry-6);X.stroke();
-      X.beginPath();X.moveTo(rx-5,ry-5.5);X.lineTo(rx+5,ry-5.5);X.stroke();
-      X.strokeStyle=darken ? darkenColor(WOOD.post) : WOOD.post;X.lineWidth=0.9;
-      X.beginPath();X.moveTo(rx-4,ry);X.lineTo(rx-4,ry-6);X.moveTo(rx+4,ry);X.lineTo(rx+4,ry-6);X.stroke();
-      X.beginPath();X.moveTo(rx-5,ry-5.5);X.lineTo(rx+5,ry-5.5);X.stroke();
+      const frame=()=>{X.beginPath();X.moveTo(rx-4*k,ry);X.lineTo(rx-4*k,ry-6*k);X.moveTo(rx+4*k,ry);X.lineTo(rx+4*k,ry-6*k);X.moveTo(rx-5*k,ry-5.5*k);X.lineTo(rx+5*k,ry-5.5*k);X.stroke();};
+      X.strokeStyle='#000';X.lineWidth=0.9*k+1.1;X.lineCap='round';frame();
+      X.strokeStyle=darken ? darkenColor(WOOD.post) : WOOD.post;X.lineWidth=0.9*k;frame();
       X.lineCap='butt';
       let shaft=darken ? darkenColor('#8a5a2b') : '#8a5a2b';
       [[-2,1],[1.5,2.5]].forEach(([ox,ox2])=>{
-        X.strokeStyle='#000';X.lineWidth=1.9;
-        X.beginPath();X.moveTo(rx+ox,ry+1);X.lineTo(rx+ox2,ry-13);X.stroke();
-        X.strokeStyle=shaft;X.lineWidth=0.9;
-        X.beginPath();X.moveTo(rx+ox,ry+1);X.lineTo(rx+ox2,ry-13);X.stroke();
+        const sh=()=>{X.beginPath();X.moveTo(rx+ox*k,ry+k);X.lineTo(rx+ox2*k,ry-13*k);X.stroke();};
+        X.strokeStyle='#000';X.lineWidth=0.9*k+1;sh();
+        X.strokeStyle=shaft;X.lineWidth=0.9*k;sh();
         X.fillStyle=darken ? darkenColor('#c8c8c8') : '#c8c8c8';X.strokeStyle='#000';X.lineWidth=0.8;
-        X.beginPath();X.moveTo(rx+ox2-1,ry-13);X.lineTo(rx+ox2+1,ry-13);X.lineTo(rx+ox2,ry-16);X.closePath();X.fill();X.stroke();
+        X.beginPath();X.moveTo(rx+(ox2-1)*k,ry-13*k);X.lineTo(rx+(ox2+1)*k,ry-13*k);X.lineTo(rx+ox2*k,ry-16*k);X.closePath();X.fill();X.stroke();
       });
     }
 
     // 3D post-and-rail fence along the LEFT END and the long FRONT edge
     // (the right end was drawn earlier, behind the props): posts at
     // corners and evenly along the run, two rails between.
+    // its yard's spearmen (barracksCrew: drilling, or out at a foe), before the front fence
+    if (e.complete && !darken && !window._ghostDraw && !window._maskDraw) { const c = barracksCrew(e);
+      for (const f of c.figs.filter(f => !f.out).sort((a, b) => (a.x + a.z) - (b.x + b.z))) drawYardSpear2D(c, f); }
     yardFence(false);
-    X.restore();
   }
   else if(e.btype==='MARKET'){
     // Open-air bazaar on a flagstone plaza: striped-awning stalls on posts,
@@ -2314,10 +2364,10 @@ function drawBuilding(e, part = null){
     const slit = (h0, h, w) => { X.fillStyle = ink; X.fillRect(-w / 2, -h0 - h, w, h); };
     let front = null;   // (a crown under a spire: its far merlons go before the spire, its near ones after)
     // the garrison in its yard (render-units' castleYard), each drawn before the first part standing in front of it;
-    // under the gate's arch, in it; round the back, out of sight
-    const Y = e.complete && visible ? castleYard(e) : null, gate = Y ? Y.gate : 0;
-    const passage = f => f.v > 3.36 && f.v < 4 && Math.abs(f.u - 2) < 0.45, hidden = f => f.u < 0.08 || (f.v < 0.08 && f.u < 3.92);
-    let yard = Y ? Y.list.filter(f => !f.top && !passage(f) && !hidden(f)) : [];
+    // round the back, out of sight
+    const Y = e.complete && visible ? castleYard(e) : null;
+    const hidden = f => f.u < 0.08 || (f.v < 0.08 && f.u < 3.92);
+    let yard = Y ? Y.list.filter(f => !f.top && !hidden(f)) : [];
     // a tower's crew, among its crown's merlons ([u, v, draw] for castleMerlons)
     const towerCrew = q => Y ? Y.list.filter(f => { const T = f.top && CASTLE_TOWERS[CASTLE_POSTS[f.post].t]; return T && T.tu === Math.round(q.b[0]) && T.tv === Math.round(q.b[1]); })
       .map(f => [f.u, f.v, () => { const [px, py] = at(f.u, f.v); X.save(); X.translate(px, py - CASTLE_TOP); X.scale(UNIT_SCALE, UNIT_SCALE); drawPerson2D(castleYardFig2D(e, f, Y)); X.restore(); }]) : [];
@@ -2333,16 +2383,8 @@ function drawBuilding(e, part = null){
       // (its two seen faces: the left, along u at v1 — slope +½ — and the right, along v at u1 — slope −½)
       if (q.kind === 'shaft') { if (q.out.includes('z1')) onFace(um, v1, 0.5, () => slit(20, 10, 2.6)); if (q.out.includes('x1')) onFace(u1, vm, -0.5, () => slit(20, 10, 2.6)); }
       if (q.kind === 'keep') for (const [fu, fv, m] of [[um, v1, 0.5], [u1, vm, -0.5]]) onFace(fu, fv, m, () => { X.fillStyle = ink; X.beginPath(); X.moveTo(-3.5, -36); X.lineTo(-3.5, -44); X.arc(0, -44, 3.5, Math.PI, 0); X.lineTo(3.5, -36); X.closePath(); X.fill(); });
-      // the gate: its dark passage, whoever walks it, the portcullis lifted by `gate` (its bars slide up into the stone)
-      if (q.kind === 'gate') onFace(um, v1, 0.5, () => { const arch = () => { X.beginPath(); X.moveTo(-7, 0); X.lineTo(-7, -12); X.arc(0, -12, 7, Math.PI, 0); X.lineTo(7, 0); X.closePath(); };
-        X.fillStyle = darken ? darkenColor('#2a2118') : '#2a2118'; arch(); X.fill();
-        X.save(); arch(); X.clip();
-        if (Y) Y.list.forEach(f => { if (!passage(f)) return; const [px, py] = at(f.u, f.v), [fx, fy] = at(um, v1);
-          X.save(); X.transform(1, -0.5, 0, 1, px - fx, py - fy - 0.5 * (px - fx)); X.scale(UNIT_SCALE, UNIT_SCALE); drawPerson2D(castleYardFig2D(e, f, Y)); X.restore(); });
-        X.translate(0, -gate * 17); X.strokeStyle = 'rgba(160,150,128,0.75)'; X.lineWidth = 1; X.beginPath(); for (let k = -4.5; k <= 4.5; k += 3) { X.moveTo(k, 0); X.lineTo(k, -16); } for (let k = -4; k > -18; k -= 4.5) { X.moveTo(-7, k); X.lineTo(7, k); } X.stroke();
-        X.restore(); X.strokeStyle = '#000'; X.lineWidth = 1.3; arch(); X.stroke(); });
       const spired = q.kind === 'crown' && grp[grp.indexOf(q) + 1] && grp[grp.indexOf(q) + 1].kind === 'roof';
-      if (q.kind === 'wall' || q.kind === 'crown' || q.kind === 'gate') castleMerlons(q, at, cL, cR, cT, darken, spired ? false : null, grp[0].kind === 'shaft' ? towerCrew(q) : []);
+      if (q.kind === 'wall' || q.kind === 'crown') castleMerlons(q, at, cL, cR, cT, darken, spired ? false : null, grp[0].kind === 'shaft' ? towerCrew(q) : []);
       if (spired) front = q;
     } }
     yardBefore([{ b: [99, 99, 99, 99] }]);   // (the rest: out in front)
@@ -2448,6 +2490,15 @@ function drawBuilding(e, part = null){
       drawBaked(e, mat + '|' + tc + '|' + (darken ? 1 : 0) + '|' + W.key + '|' + lay, sx, sy + sub, -48, -24 - slack, 96, 66 + 2 * slack, (ax, ay) => W.art(ax, ay, tc, darken, lift));
     else W.art(sx, sy, tc, darken, lift, part !== 'link', part !== 'body');
     if (part === 'body') { X.globalAlpha = 1; return; }
+    // A house it runs into behind it (wallStopBare): the house's eave hangs over the wall's end — the house again, over
+    // it, clipped to its roof's near slope (houseRoof2D, grown a pixel: its outline — more takes in the house's wall under the eave)
+    if (part === null && !window._maskDraw && !window._ghostDraw && !window._selOutline) for (const [dx, dy] of [[0, -1], [-1, 0]]) {
+      if (!wallStopBare(_wlLike, getConnectedBuilding, e.x, e.y, dx, dy)) continue;
+      const hb = getConnectedBuilding(e.x + dx, e.y + dy), R = houseRoof2D.get(hb); if (!R) continue;
+      const mx = R.reduce((t, q) => t + q.x, 0) / R.length, my = R.reduce((t, q) => t + q.y, 0) / R.length, a = X.globalAlpha;
+      X.save(); X.beginPath();
+      R.forEach((q, i) => { const d = Math.hypot(q.x - mx, q.y - my) || 1, k = (d + 1) / d, px = mx + (q.x - mx) * k, py = my + (q.y - my) * k; i ? X.lineTo(px, py) : X.moveTo(px, py); });
+      X.closePath(); X.clip(); X.globalAlpha = 1; window._roofRedraw = true; drawBuilding(hb); window._roofRedraw = false; X.restore(); X.globalAlpha = a; }
   }
 
   else if(isGateBtype(e.btype)){

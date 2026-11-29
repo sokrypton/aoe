@@ -3691,11 +3691,7 @@ function handleDeath(e,killerTeam){
       dir: e.dir, // vehicles wreck in their death facing (corpseVehicleAxes)
       female: e.female, // villagers keep their hairdo in death
       carrying: e.carrying || 0, // trade cart: gold spills from the wreck on the loaded leg
-      // Wall-clock is safe here ONLY because corpses are cosmetic: nothing
-      // in the sim ever reads them (render/save only, see simChecksum's
-      // exclusions). Sim state must use `tick`, never performance.now().
-      deathTime: performance.now(),
-      deathTick: tick // headless-only tick-based prune (js/loop.js); render still fades by deathTime
+      deathTick: tick // its age: corpseAge (cosmetic: the sim never reads corpses; simChecksum excludes them)
     };
     corpses.push(corpse);
     if (corpses.length > CORPSE_MAX) corpses.splice(0, corpses.length - CORPSE_MAX); // oldest bones go (cosmetic: never hashed)
@@ -3910,6 +3906,7 @@ function updateBuilding(e){
   updateBuildingFarmReseed(e);
   if(!e.complete)return;
   updateBuildingArrows(e);
+  if (e.btype === 'BARRACKS') updateBarracksGuard(e);
   // Garrisoned units slowly heal while sheltered
   if (garrisonCount(e) > 0 && tick % GARRISON_HEAL_EVERY === 0) {
     e.garrison.forEach(id => {
@@ -3939,6 +3936,42 @@ function updateBuildingFarmReseed(e){
 
 // Arrow-firing buildings reload every 2 game-seconds (AoE2 TC/tower); the roof crews' draw cycle keys on it too.
 const BUILDING_RELOAD = T30(60);
+// ---- A barracks' yard guard: one spearman of the building's (not a unit: never targeted, gone with it) ----
+// He keeps inside the fenced yard (barracksYardClamp), on his post at the dummy till an enemy unit is in reach of the
+// yard — MELEE_RANGE of a point in it. Then he walks (a spearman's speed) to the yard's nearest point to it and strikes
+// as a spearman does: his attack (with the forge's cards), his bonuses, his reload. Kept on a target while it can be
+// reached; the next is the nearest to the yard, then to him, then by id. e.guard: { x, y, tgt, cd, scan } (hashed).
+const GUARD_SCAN = T30(6);
+function updateBarracksGuard(e){
+  const age = isPlayerTeam(e.team) ? teamAge[e.team] : 0, post = barracksGuardPost(e, age);
+  const g = e.guard || (e.guard = { x: post.x, y: post.y, tgt: null, cd: 0, scan: 0 });
+  if (g.cd > 0) g.cd--;
+  const reach = t => { const c = barracksYardClamp(e, t.x, t.y); return { c, d: dist(c, t) }; };
+  const valid = t => t && t.type === 'unit' && t.hp > 0 && !t.garrisonedIn && t.team !== GAIA_TEAM && !sameSide(t.team, e.team)
+    && !(t.utype === 'dragon' && dragonAloft(t)) && reach(t).d <= MELEE_RANGE;
+  let t = g.tgt != null ? entitiesById.get(g.tgt) : null;
+  if (!valid(t)) { t = null; g.tgt = null;
+    if (tick >= g.scan) { g.scan = tick + GUARD_SCAN;
+      const mid = barracksYardAt(e, 0, 32), R = 2 * (e.w || 3) / 2 + MELEE_RANGE + 1, grid = targetableUnitGrid(), cs = UNIT_GRID_CELL;
+      let best = null, bd = 0, bg = 0;
+      for (let gy = Math.floor((mid.y - R) / cs); gy <= Math.floor((mid.y + R) / cs); gy++) { if (gy < 0 || gy >= unitGridNY) continue;
+        for (let gx = Math.floor((mid.x - R) / cs); gx <= Math.floor((mid.x + R) / cs); gx++) { if (gx < 0 || gx >= unitGridNX) continue;
+          const cell = grid[gx * unitGridNY + gy]; if (!cell) continue;
+          for (const u of cell) { if (!valid(u)) continue; const d = reach(u).d, dg = dist(g, u);
+            if (!best || d < bd || (d === bd && (dg < bg || (dg === bg && u.id < best.id)))) { best = u; bd = d; bg = dg; } } } }
+      if (best) { t = best; g.tgt = best.id; } } }
+  // where he goes: the yard's nearest point to his foe (in reach: stays), else his post
+  let goal = post;
+  if (t) { const d = dist(g, t); goal = d <= MELEE_RANGE ? g : reach(t).c; }
+  const dx = goal.x - g.x, dy = goal.y - g.y, L = Math.sqrt(dx * dx + dy * dy), step = UNITS.spearman.speed / TPS;
+  if (L > 1e-6) { const k = Math.min(1, step / L); g.x += dx * k; g.y += dy * k; }
+  if (t && g.cd <= 0 && dist(g, t) <= MELEE_RANGE) {
+    damageEntity({ id: e.id, type: 'unit', utype: 'spearman', team: e.team, atk: barracksGuardAtk(e.team), range: 0, x: g.x, y: g.y }, t);
+    if (typeof aiProbe === 'function') { aiProbe('guardHit:t' + e.team); if (t.hp <= 0) aiProbe('guardKill:t' + e.team); }   // (the sim report's counters: unhashed)
+    g.cd = UNITS.spearman.rof;
+  }
+}
+
 function updateBuildingArrows(e){
   // Tower / TC arrow fire (defensive structures auto-fire)
   if (firesArrows(e.btype)) {

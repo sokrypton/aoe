@@ -1618,7 +1618,7 @@ function gameLoop(){
     // Visual-only effects (particle physics, building smoke/fire) run at
     // frame cadence for BOTH roles, outside the deterministic sim tick —
     // see updateCosmetics (js/loop.js).
-    updateCosmetics(elapsed);
+    updateCosmetics();
   }
   // 30fps render cap on mobile: profiling shows render cost is ~65% native
   // canvas fill/stroke rasterization of per-unit vector art — halving the

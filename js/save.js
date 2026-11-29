@@ -28,7 +28,7 @@ function rleDecode(pairs, len){
 
 function serializeGame(){
   return {
-    version: 12, // v12: AI scripts (teamControllers[t].script, AI_STATES scriptSet/scriptDone — js/aiscript.js); v11: scenario trigger script + state (js/triggers.js); v10: the field-squad AI (AI_STATES.squad; camp fields gone) + the exact visible-tile grids and nextProjectileId (a mid-tick-phase save reloads checksum-exact); v9: manual research — per-team teamTechs bitmask replaces auto-applied age-up upgrades (techs researched at their owning buildings); v8: AI information parity — intel memory shape (freshAIIntel: dense strengthByTeam, contact memory) + vision-grid AI spotting changed sim semantics; v7: the exclusive order slot (e.order) replaced moveGoal/guard*/followId/autoScout fields
+    version: 13, // v13: a barracks' yard guard (e.guard, on the entity); v12: AI scripts (teamControllers[t].script, AI_STATES scriptSet/scriptDone — js/aiscript.js); v11: scenario trigger script + state (js/triggers.js); v10: the field-squad AI (AI_STATES.squad; camp fields gone) + the exact visible-tile grids and nextProjectileId (a mid-tick-phase save reloads checksum-exact); v9: manual research — per-team teamTechs bitmask replaces auto-applied age-up upgrades (techs researched at their owning buildings); v8: AI information parity — intel memory shape (freshAIIntel: dense strengthByTeam, contact memory) + vision-grid AI spotting changed sim semantics; v7: the exclusive order slot (e.order) replaced moveGoal/guard*/followId/autoScout fields
     // The timebase this save's tick-stamps were written on (js/core.js TPS).
     // Tick counts are meaningless on another clock — the loader rejects a
     // mismatch instead of silently running every timer 1.5x fast/slow.
@@ -94,14 +94,7 @@ function serializeGame(){
     // recounts from scratch.
     teamVisibleGrids: (!window.fogDisabled && teamVisGrid)
       ? teamVisGrid.map(g => rleEncode(Uint8Array.from(g, v => v > 0 ? 1 : 0))) : null,
-    // Corpses decay by age (ms) measured against
-    // performance.now() (see render.js/render-units.js), which restarts
-    // near 0 every page load — saving deathTime as-is would make every
-    // corpse look freshly killed (or worse, glitch on a negative age)
-    // after a reload. Save each corpse's age-so-far instead of its raw
-    // timestamp; applySavedGame rebases it against the new session's
-    // performance.now().
-    corpses: corpses.map(c => ({...c, deathTime: undefined, ageAtSaveMs: performance.now() - c.deathTime})),
+    corpses,   // (aged by deathTick against the saved tick: corpseAge)
     // In-flight arrows carry real pending damage on the host (impact applies
     // damageEntity, js/loop.js) — plain data (attacker is an id+snapshot),
     // so a mid-volley save doesn't silently lose those hits.
@@ -238,8 +231,8 @@ function applySavedGame(data, opts){
   // fails loudly here instead of misloading silently. v8 (AI intel-memory
   // shape + parity sim semantics) deliberately drops older versions — no
   // back-compat shims, per convention.
-  if (data.version !== 12) {
-    if (window.showMsg) showMsg('Load failed: unsupported save version (' + data.version + ') — this build reads v12 saves only');
+  if (data.version !== 13) {
+    if (window.showMsg) showMsg('Load failed: unsupported save version (' + data.version + ') — this build reads v13 saves only');
     return;
   }
   // Same-timebase gate: every stored tick-stamp (cooldowns, retry timers,
@@ -318,10 +311,7 @@ function applySavedGame(data, opts){
         for (let x = 0; x < MAP; x++) fog[y][x] = myEg[y * MAP + x] === 1 ? 1 : 0;
       }
     }
-    // Rebase each corpse's saved age-so-far against THIS session's
-    // performance.now() epoch (see the matching comment in serializeGame).
-    let loadNow = performance.now();
-    corpses = (data.corpses || []).map(c => ({...c, deathTime: loadNow - (c.ageAtSaveMs || 0)}));
+    corpses = data.corpses || [];
     cmdMarkers = data.cmdMarkers || [];
     // Projectiles are plain data (attacker stored as id + snapshot, resolved
     // at impact against the freshly-rebuilt entitiesById) so in-flight

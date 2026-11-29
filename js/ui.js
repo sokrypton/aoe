@@ -294,9 +294,10 @@ function unitStatChips(u, labeled){
   if (u.speed > 0) chips.push(`🏃 ${L.speed}${u.speed.toFixed(2)}`);
   return chips;
 }
-// TC and towers auto-fire arrows; null for everything else. TC has no
-// atk/range in BLDGS (its literals live here), towers read their own entry.
-function buildingArrowStats(btype){
+// A building's attack: the TC's and towers' arrows, the barracks' yard guard (melee: no range — guard: true); null for
+// everything else. TC has no atk/range in BLDGS (its literals live here), towers read their own entry.
+function buildingArrowStats(btype, team = myTeam){
+  if (btype === 'BARRACKS') return { atk: barracksGuardAtk(team), range: null, guard: true };
   if (!firesArrows(btype)) return null;
   if (btype === 'TC') return { atk: 5, range: 6 };
   return { atk: BLDGS[btype].atk, range: BLDGS[btype].range };
@@ -1074,12 +1075,12 @@ function updateUI(){
       setSelHp(isClassicUI ? hpBlock : '');
       det = isClassicUI ? '' : hpBlock;
 
-      let arrows = buildingArrowStats(e.btype);
+      let arrows = buildingArrowStats(e.btype, e.team);
       if(arrows) {
-        // Classic spells the stats out, one recessed chip per stat.
+        // Classic spells the stats out, one recessed chip per stat. (The barracks' guard: melee, in its yard.)
         let aChips = isClassicUI
-          ? [`⚔️ Attack ${arrows.atk}`, `🏹 Range ${arrows.range}`]
-          : [`⚔️ ${arrows.atk}`, `🏹 ${arrows.range}`];
+          ? [`⚔️ Attack ${arrows.atk}`, arrows.guard ? `🔱 Yard guard` : `🏹 Range ${arrows.range}`]
+          : [`⚔️ ${arrows.atk}`, arrows.guard ? `🔱 Yard` : `🏹 ${arrows.range}`];
         det += `<div class="det-stats"><span class="sel-combat-stats">${aChips.map(c=>`<span class="stat-chip">${c}</span>`).join('')}</span></div>`;
       }
       // The TC card skips the garrison line — its count already shows on the
@@ -2281,7 +2282,7 @@ window.cancelReseed = cancelReseed;
       if (!b) return null;
       const stats = [`❤️ ${b.hp}`];
       const arrows = buildingArrowStats(tipKey);
-      if (arrows) stats.push(`⚔️ ${arrows.atk}`, `🏹 ${arrows.range}`);
+      if (arrows) stats.push(`⚔️ ${arrows.atk}`, arrows.guard ? '🔱 Yard guard' : `🏹 ${arrows.range}`);
       if (b.armor && (b.armor.m > 0 || b.armor.p > 0)) stats.push(`🛡️ ${b.armor.m}/${b.armor.p}`);
       d = { name: b.name, desc: b.desc || null, stats, cost: b.cost };
     } else if (tipType === 'action') {
@@ -2321,8 +2322,8 @@ window.cancelReseed = cancelReseed;
       }
     } else if (e.type === 'building') {
       const b = BLDGS[e.btype];
-      const arrows = buildingArrowStats(e.btype);
-      if (arrows) d.stats.push(`⚔️ ${arrows.atk}`, `🏹 ${arrows.range}`);
+      const arrows = buildingArrowStats(e.btype, e.team);
+      if (arrows) d.stats.push(`⚔️ ${arrows.atk}`, arrows.guard ? '🔱 Yard guard' : `🏹 ${arrows.range}`);
       if (b && b.armor && (b.armor.m > 0 || b.armor.p > 0)) d.stats.push(`🛡️ ${b.armor.m}/${b.armor.p}`);
       if ((e.type!=='building'||e.complete) && garrisonCap(e) > 0) d.stats.push(`Garrison ${garrisonCount(e)}/${garrisonCap(e)}`);
       if (!e.complete && !e.exhausted) d.stats.push(`Building ${Math.floor(e.buildProgress / e.buildTime * 100)}%`);

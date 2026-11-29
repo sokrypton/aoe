@@ -19,11 +19,13 @@
 // document.write preserves load order. CDN scripts above stay cacheable.
 (function(){
   const v = Date.now();
-  ['page-shell','audio','core','determinism','map','entities','pathfinding',
-   'iso','render-terrain','render-buildings','render-units','render-outlines',
-   'render-fx','render','logic','wildlife','triggers','aiscript','commands','ai','loop','ui','save','scenario',
-   'net','net-sync','lockstep','lobby','chat','input','init','editor'].forEach(n =>
-    document.write('<script src="js/' + n + '.js?t=' + v + '"><\/script>'));
+  // (index.html's list — the game's whole interface and its 3D view — then the editor; not boot.js: the editor boots)
+  ['js/page-shell','js/audio','js/core','js/determinism','js/map','js/entities','js/pathfinding',
+   'js/iso','js/render-terrain','js/render-buildings','js/render-units','js/render-outlines',
+   'js/render-fx','js/render','js/logic','js/wildlife','js/triggers','js/aiscript','ai-scripts/rusher','ai-scripts/boomer','ai-scripts/turtle',
+   'js/commands','js/ai','js/loop','js/pov3d','js/ui','js/save','js/scenario','js/scenario-ui','js/aiscript-ui',
+   'js/net','js/net-sync','js/lockstep','js/lobby','js/chat','js/input','js/init','js/editor'].forEach(n =>
+    document.write('<script src="' + n + '.js?t=' + v + '"><\/script>'));
 })();
 </script>
 </body></html>

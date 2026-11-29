@@ -646,7 +646,17 @@ function planAIWalls(ai,aiTC,vils,profile){
   ai.gatesDone=ai.gatesDone||{};
   let isWallAt=(x,y)=>entities.some(en=>en.type==='building'&&en.team===ai.team&&en.btype==='WALL'&&en.x===x&&en.y===y);
   let isGateAt=(x,y)=>entities.some(en=>en.type==='building'&&en.team===ai.team&&isGateBtype(en.btype)&&en.x>=x-1&&en.x<=x&&en.y>=y-1&&en.y<=y);
+  // A reserved gate tile taken by a building since (a Castle, a house) can never take the gate: the run moves along
+  // its side, onto tiles still open or our palisade (a gate goes on its own material's wall) — else that gate is
+  // dropped (egress, below, still opens a sealed ring).
+  for(let gi=0;gi<gatePairs.length;gi++){ let pair=gatePairs[gi];
+    if(ai.gatesDone[gi]||!pair.some(p=>{ let b=buildingAtTile(p.x,p.y,()=>true); return !!b&&!isWallBtype(b.btype)&&!isGateBtype(b.btype); }))continue;
+    let pt=pair.map(p=>plan.find(t=>t.x===p.x&&t.y===p.y)).filter(Boolean), side=pt.length?pt[0].side:null;
+    pt.forEach(t=>t.isGatePair=false);
+    gatePairs[gi]=(side&&aiReserveGateRun(plan,side,t=>walkable(t.x,t.y)||isWallAt(t.x,t.y)))||[];
+  }
   gatePairs.forEach((pair,gi)=>{
+    if(!pair.length)return;
     let gc=pair[Math.floor(pair.length/2)]; // centre tile — the gate anchor
     if(ai.gatesDone[gi]){
       if(isGateAt(gc.x,gc.y))return;   // gate still standing → nothing to do
@@ -748,11 +758,16 @@ function planAIWalls(ai,aiTC,vils,profile){
   let placedThisCall=0, iters=0;
   let {x:wtcx, y:wtcy} = centerTile(aiTC);
   let BACKOFF=Math.max(T30(120),profile.decisionInterval*2);
-  while(!pressured&&placedThisCall<8&&iters<40&&canAfford(ai.team,BLDGS.WALL.cost)
-        &&aiEcoFundClear(ai,profile,BLDGS.WALL.cost)){
+  // Stone straight away where it can pay (no palisade to pay for twice), else palisade (the upgrade pass turns it
+  // later). Gate tiles stay palisade: the gate goes on its own material's wall (gateFootprint).
+  let gateTile=new Set(gatePairs.flat().map(p=>p.x+','+p.y));
+  let pieceFor=t=>!gateTile.has(t.x+','+t.y)&&isUnlocked(ai.team,'SWALL')&&canAfford(ai.team,BLDGS.SWALL.cost)
+    &&aiEcoFundClear(ai,profile,BLDGS.SWALL.cost)?'SWALL':canAfford(ai.team,BLDGS.WALL.cost)&&aiEcoFundClear(ai,profile,BLDGS.WALL.cost)?'WALL':null;
+  while(!pressured&&placedThisCall<8&&iters<40){
     iters++;
     let next=plan.find(t=>!t.done&&!(t.buildBackoffUntil>tick));
     if(!next)break;
+    let bt=pieceFor(next); if(!bt)break;
     if(terrainBarrier(next.x,next.y)){ next.done=true; continue; } // terrain permanently seals it
     if(ringPieceAt(next.x,next.y,ai.team)){ next.done=true; continue; } // already ours
     // Can't reach to build? Only abandon (mark done) if the base is sealed WITHOUT
@@ -763,12 +778,31 @@ function planAIWalls(ai,aiTC,vils,profile){
       else next.buildBackoffUntil=tick+BACKOFF;
       continue;
     }
-    let b=placeAIBuilding(ai,'WALL',next.x,next.y);
+    let b=placeAIBuilding(ai,bt,next.x,next.y);
     if(b){ next.done=true; placedThisCall++; }
     else next.buildBackoffUntil=tick+BACKOFF; // transient block (unit on tile, etc.) → retry, don't lie
   }
 }
 
+
+// Reserve a 3-wide gate run on a ring side: [left, centre, right] (or top/mid/bottom) of the ring tiles that ok(t)
+// allows and no other gate holds, as close to the side's midpoint as it can, or null if no 3 in a row.
+function aiReserveGateRun(tiles,side,ok){
+  let horiz=(side==='N'||side==='S');
+  let axis=t=>horiz?t.x:t.y;
+  let st=tiles.filter(t=>t.side===side&&!t.isGatePair&&ok(t));
+  if(st.length<3)return null;
+  st.sort((a,b)=>axis(a)-axis(b)||a.x-b.x||a.y-b.y); // deterministic tiebreak (never lean on sort stability)
+  let byAxis=new Map(st.map(t=>[axis(t),t]));
+  let mid=st[Math.floor(st.length/2)];
+  let run=c=>{ let l=byAxis.get(c-1),m=byAxis.get(c),r=byAxis.get(c+1); return (l&&m&&r)?[l,m,r]:null; };
+  // Prefer the run centred on the side midpoint; otherwise the first window of 3 in a row scanning outward.
+  let picked=run(axis(mid));
+  if(!picked){ for(let t of st){ let rr=run(axis(t)); if(rr){picked=rr;break;} } }
+  if(!picked)return null;
+  picked.forEach(t=>t.isGatePair=true);
+  return picked.map(t=>({x:t.x,y:t.y}));
+}
 
 // Tears down one of the AI's own wall tiles on the most useful side so the
 // army can leave a ring that ended up fully sealed (no walkable opening and
@@ -969,8 +1003,13 @@ function computeAIWallRing(ai,tc,radius){
     }
     rr[side]=bestOff;
   }
-  // The seal flood is bounded by a single radius — use the widest side so the
-  // box still contains the whole ring.
+  // The map edge is already a wall: a side that would leave only a narrow strip to it (≤ EDGE_LANE tiles) is
+  // OMITTED and the sides beside it run on to the edge — fewer tiles than the side, and no dead lane outside the
+  // wall that wastes stone and jams whoever walks it.
+  const EDGE_LANE=6;
+  let hasN=cy-rr.N>EDGE_LANE, hasS=cy+rr.S<MAP-1-EDGE_LANE, hasW=cx-rr.W>EDGE_LANE, hasE=cx+rr.E<MAP-1-EDGE_LANE;
+  // The seal flood is bounded by a single radius — use the widest side so the box still contains the whole ring
+  // (aiBaseSealed floods 6 past it: an omitted side's strip, ≤ EDGE_LANE, lies inside it against the border).
   ai.wallRadiusUsed=Math.max(rr.N,rr.S,rr.W,rr.E); ai.wallCx=cx; ai.wallCy=cy;
   let tiles=[];
   let seen=new Set();
@@ -989,10 +1028,7 @@ function computeAIWallRing(ai,tc,radius){
   // AI itself chops, so clearing trees can't spring a seam in it. It crosses
   // the resource band cosmetically, but gold/stone are impassable and seal
   // those segments; canPlace skips building ON them.
-  // A corner TC: the map edge is already a wall, so a side that would land
-  // on/past the border is OMITTED; the perpendicular sides extend to the edge
-  // to close the corridor.
-  let hasN=cy-rr.N>=1, hasS=cy+rr.S<=MAP-2, hasW=cx-rr.W>=1, hasE=cx+rr.E<=MAP-2;
+  // (a side omitted by the edge rule above: the perpendicular sides extend to the edge to close the corridor)
   let xLo=hasW?cx-rr.W:0, xHi=hasE?cx+rr.E:MAP-1;
   let yLo=hasN?cy-rr.N:0, yHi=hasS?cy+rr.S:MAP-1;
   if(hasN)for(let x=xLo;x<=xHi;x++)addTile(x,cy-rr.N,'N');
@@ -1030,23 +1066,7 @@ function computeAIWallRing(ai,tc,radius){
   // consecutive walkable ring tiles aren't available. Gates are a 3-tile
   // structure (see gateFootprint) — the gate is later dropped on the CENTRE
   // tile so its centred footprint lands on exactly these three walls.
-  let reserveGate=(side)=>{
-    let horiz=(side==='N'||side==='S');
-    let axis=t=>horiz?t.x:t.y;
-    let st=tiles.filter(t=>t.side===side&&walkable(t.x,t.y)&&!t.isGatePair);
-    if(st.length<3)return null;
-    st.sort((a,b)=>axis(a)-axis(b)||a.x-b.x||a.y-b.y); // deterministic tiebreak (never lean on sort stability)
-    let byAxis=new Map(st.map(t=>[axis(t),t]));
-    let mid=st[Math.floor(st.length/2)];
-    let run=c=>{ let l=byAxis.get(c-1),m=byAxis.get(c),r=byAxis.get(c+1); return (l&&m&&r)?[l,m,r]:null; };
-    // Prefer the run centred on the side midpoint; otherwise the first window
-    // of 3 consecutive walkable tiles found scanning outward.
-    let picked=run(axis(mid));
-    if(!picked){ for(let t of st){ let rr=run(axis(t)); if(rr){picked=rr;break;} } }
-    if(!picked)return null;
-    picked.forEach(t=>t.isGatePair=true);
-    return picked.map(t=>({x:t.x,y:t.y}));
-  };
+  let reserveGate=side=>aiReserveGateRun(tiles,side,t=>walkable(t.x,t.y));
   ai.gatePairs=[];
   // Enemy gate (army egress) first, then one per eco side — distinct, capped so
   // the wall doesn't become Swiss cheese (each gate is a 3-tile breach point).
@@ -1742,7 +1762,7 @@ function assignAIGatherTask(ai,v,vils,profile,plan){
     // Every resource the plan wants is walled off from where this villager
     // stands. Walk to/through the nearest own GATE (own units pass the centre
     // tile) so the rest of the map opens up, then re-evaluate next decision.
-    let gates=(ai.gatePairs||[]).map(p=>p[Math.floor(p.length/2)]).filter(g=>(Math.abs(v.x-g.x)+Math.abs(v.y-g.y))>1.5&&pathReaches(v.x,v.y,g.x,g.y,v.id));
+    let gates=(ai.gatePairs||[]).filter(p=>p.length).map(p=>p[Math.floor(p.length/2)]).filter(g=>(Math.abs(v.x-g.x)+Math.abs(v.y-g.y))>1.5&&pathReaches(v.x,v.y,g.x,g.y,v.id));
     if(gates.length){
       gates.sort((a,b)=>(Math.abs(v.x-a.x)+Math.abs(v.y-a.y))-(Math.abs(v.x-b.x)+Math.abs(v.y-b.y))||a.x-b.x||a.y-b.y); // positional tiebreak
       v.task=null;v.target=null;v.buildTarget=null;clearGatherTarget(v);

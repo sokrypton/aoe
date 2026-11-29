@@ -266,6 +266,7 @@ doc the value came from.
 | Trade-cart gold | Conquerors `2·(d/size+0.3)·d·K` (market.md) | K=0.84 calibrated to old income on 120-map half routes | K is ours |
 | Attack bonuses | attack-vs-armor-class pairs (damage.md) | data-driven `UNITS.*.bonuses` (values unchanged; checksum-stable refactor) | ram +110 is our tuning (repair contract) |
 | Garrison arrows | `floor(Σ pierce_dps / bldg_dps)`, villager=2.5, TC 0/10 (garrison.md) | DPS model, melee adds nothing, **base arrow kept even ungarrisoned** (TC 1..10, tower 1..5, ptower 1..3) | default-arrow kept by design (user call: unmanned TC still shoots) |
+| Barracks yard guard | none: a Barracks has no attack | one spearman of the building's (`e.guard`, logic.js updateBarracksGuard): strikes as a spearman (atk 3 + forge cards, +15 vs cavalry, 3 s reload) any enemy unit within MELEE_RANGE of the fenced yard, walking only inside it; untargetable, gone with the building; one in every age | 🔶 our addition (user call: the yard's drilling spearman fights for real — a small check on scout raids) |
 | Town bell range | 25 tiles from TC (town_bell.md) | `BELL_RANGE=25` in ringTownBell; no TC → no range limit | none |
 | Knight reload | 1.8s (unit_stats_aoc.csv) | rof T30(54) | none |
 | Ram pierce armor | 180 (csv) | 180 (behavior-identical under min-1 floor) | none |

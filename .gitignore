@@ -6,3 +6,4 @@ package-lock.json
 
 # Ephemeral render-acceptance snapshots (tools/screenshot*.js output)
 tools/shots/
+tools/trailer/out/

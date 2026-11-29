@@ -156,7 +156,7 @@
         // (S.deathAge, ms: a pinned moment of the death; else it loops)
         else { const t = (now - deathAt) % 4100, age = S.deathAge != null ? S.deathAge : t < 2600 ? t : 12500 + (t - 2600);
           drawCorpse({ type: 'corpse', utype: u.utype, x: u.x, y: u.y, team: u.team, id: u.id, facing: u.facing, female: u.female, dir: u.__d,
-          carrying: u.utype === 'tradecart' ? 40 : 0, deathTime: performance.now() - age }); }
+          carrying: u.utype === 'tradecart' ? 40 : 0, ageMs: age }); }
       } else {
         if (u.__carcass) drawUnit(u.__carcass);
         drawUnitShadow(u, scr.sx, scr.sy + HALF_TH); drawUnit(u);

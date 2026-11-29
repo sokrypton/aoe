@@ -39,7 +39,7 @@ let playCheckpoint = null;
 let painting = false;     // left-drag terrain paint
 let panning = false, panLastX = 0, panLastY = 0;
 let wallDragging = false; // left-drag wall run (reuses the game's wall-drag)
-let minimapOn = false;    // upper-right minimap overlay toggle
+let minimapOn = true;     // (the game's own minimap, in its HUD place)
 
 // Run fn with toasts suppressed. restartGame/startGame/loadScenario fire
 // showMsg (e.g. "Difficulty: Medium") on every editor rebuild — noise here.
@@ -63,55 +63,65 @@ function worldToScreen(wx, wy){
 // ---------------------------------------------------------------- UI (DOM/CSS)
 function injectStyle(){
   let css = `
-    body.editor-ui #ui, body.editor-ui #bottom, body.editor-ui #topbar,
-    body.editor-ui #tutorial, body.editor-ui #pop-wrap, body.editor-ui #see-map-btn, body.editor-ui #game-over-screen,
+    body.editor-ui #tutorial, body.editor-ui #see-map-btn, body.editor-ui #game-over-screen,
     body.editor-ui #chat-input-wrap, body.editor-ui #mp-status-panel,
-    body.editor-ui #menu-btn, body.editor-ui #fs-btn, body.editor-ui #player-list { display: none !important; }
+    body.editor-ui #menu-btn { display: none !important; }
     body.editor-ui #game { cursor: crosshair; }
-    /* Minimap overlay: hidden by default, shown upper-right when toggled on
-       (body.ed-minimap). !important beats the game's #minimap-wrap position +
-       the mobile media-query hide. pointer-events:auto so it doesn't leak
-       clicks onto the map beneath (no accidental placement under it). */
-    body.editor-ui #minimap-wrap { display: none !important; }
-    body.editor-ui.ed-minimap #minimap-wrap {
-      display: block !important; position: fixed !important;
-      top: 8px !important; right: 8px !important; left: auto !important; bottom: auto !important;
-      width: 224px !important; height: 116px !important; margin: 0 !important;
-      z-index: 400 !important; overflow: hidden; pointer-events: auto !important; }
-    #editor-panel { position: fixed; top: 0; left: 0; bottom: 0; width: 208px;
-      background: #1c1712; color: #e8dcc5; font: 12px/1.35 system-ui, sans-serif;
-      border-right: 2px solid #3a2f22; overflow-y: auto; z-index: 500;
-      padding: 8px; box-sizing: border-box; user-select: none; }
-    #editor-panel h3 { margin: 10px 0 4px; font-size: 11px; letter-spacing: .5px;
-      text-transform: uppercase; color: #b89a6a; border-bottom: 1px solid #3a2f22;
-      padding-bottom: 2px; }
+    /* The editor panel: left of the game's own interface (shifted clear of it on a wide screen; over it on a phone),
+       collapsible to a tab. Game palette: wood and gold. */
+    body.editor-ui { --edw: 300px; }
+    @media (min-width: 760px) { body.editor-ui.ed-open #ui, body.editor-ui.ed-open #bottom { left: var(--edw) !important; width: calc(100% - var(--edw)) !important; } }
+    #editor-panel { position: fixed; top: 0; left: 0; bottom: 0; width: var(--edw); max-width: 92vw; z-index: 500; display: flex; flex-direction: column;
+      background: linear-gradient(180deg, #2c1b0e, #1c1108); color: #f3e6c8; font: 13px/1.35 Inter, system-ui, sans-serif;
+      border-right: 3px double #bfa054; box-shadow: 4px 0 18px #0009; user-select: none; transition: transform .18s ease; }
+    body.editor-ui:not(.ed-open) #editor-panel { transform: translateX(-100%); }
+    #ed-handle { position: fixed; top: 50%; left: var(--edw); z-index: 501; width: 22px; height: 64px; margin-top: -32px; border: 0;
+      border-radius: 0 9px 9px 0; background: #3a2614; color: #e8c04a; font-size: 13px; cursor: pointer; box-shadow: 3px 0 10px #0008; transition: left .18s ease; }
+    body.editor-ui:not(.ed-open) #ed-handle { left: 0; }
+    .ed-head { padding: 10px 12px 8px; border-bottom: 1px solid #5a3d22; display: flex; flex-direction: column; gap: 8px; }
+    .ed-title { font: 700 14px Cinzel, Georgia, serif; color: #e8c04a; letter-spacing: .05em; display: flex; align-items: center; }
+    .ed-title span { margin-left: auto; font: 600 11px Inter, sans-serif; color: #b8a27e; letter-spacing: 0; }
+    .ed-line { display: flex; gap: 6px; }
+    .ed-seg { display: flex; flex: 1; border: 1px solid #5a3d22; border-radius: 8px; overflow: hidden; }
+    .ed-seg button { flex: 1; border: 0; background: #1a0f07; color: #b8a27e; font: 700 12.5px Inter, sans-serif; padding: 8px 4px; cursor: pointer; }
+    .ed-seg button + button { border-left: 1px solid #5a3d22; }
+    .ed-seg button.on { background: #e8c04a; color: #2a1a0e; }
+    .ed-seg button.on.play { background: #3f8a2e; color: #fff; }
+    .ed-b { border: 1px solid #5a3d22; background: #1a0f07; color: #f3e6c8; border-radius: 8px; font: 600 12px Inter, sans-serif; padding: 7px 9px; cursor: pointer; white-space: nowrap; }
+    .ed-b:hover, .ed-seg button:hover:not(.on) { background: #3a2614; }
+    .ed-tabs { display: flex; border-bottom: 1px solid #5a3d22; }
+    .ed-tabs button { flex: 1; border: 0; background: none; color: #b8a27e; font: 600 12.5px Inter, sans-serif; padding: 10px 0; cursor: pointer; }
+    .ed-tabs button.on { color: #e8c04a; box-shadow: inset 0 -2px #e8c04a; }
+    .ed-body { flex: 1; overflow-y: auto; padding: 10px 12px 14px; }
+    #editor-panel h3 { margin: 12px 0 7px; font: 700 10.5px Cinzel, Georgia, serif; letter-spacing: .12em; text-transform: uppercase; color: #e8c04a; }
     #editor-panel h3:first-child { margin-top: 0; }
-    .ed-grid { display: flex; flex-wrap: wrap; gap: 3px; }
-    .ed-btn { flex: 0 0 auto; min-width: 30px; height: 30px; padding: 0 5px;
-      background: #2a2118; border: 1px solid #4a3c2a; border-radius: 4px;
-      color: #e8dcc5; font-size: 15px; cursor: pointer; display: flex;
-      align-items: center; justify-content: center; }
-    .ed-btn.sel { background: #6a4; border-color: #ad6; color: #0d1a05;
-      box-shadow: 0 0 0 1px #ad6; }
-    .ed-btn.terr { font-size: 9px; font-weight: 700; color: #fff;
-      text-shadow: 0 1px 1px #000; }
-    .ed-btn .spr { width: 26px; height: 26px; display: block; pointer-events: none; }
-    .ed-row { display: flex; align-items: center; gap: 4px; margin: 3px 0; }
-    .ed-row label { flex: 0 0 46px; color: #b89a6a; }
-    .ed-row select, .ed-row input { flex: 1 1 auto; background: #2a2118;
-      color: #e8dcc5; border: 1px solid #4a3c2a; border-radius: 3px; padding: 2px; }
-    .ed-swatch { width: 26px; height: 26px; border-radius: 4px; cursor: pointer;
-      border: 2px solid transparent; }
-    .ed-swatch.sel { border-color: #fff; }
-    .ed-act { width: 100%; margin: 3px 0; padding: 7px; border-radius: 4px;
-      border: 1px solid #4a3c2a; background: #2a2118; color: #e8dcc5;
-      font-size: 13px; font-weight: 700; cursor: pointer; }
-    #ed-play { background: #2e6b2e; border-color: #4a9a4a; }
-    #ed-play.running { background: #8a5a1e; border-color: #c88a3a; }
-    .ed-spd { flex: 1 1 0; height: 26px; background: #2a2118; border: 1px solid #4a3c2a;
-      border-radius: 4px; color: #e8dcc5; font-size: 12px; font-weight: 700; cursor: pointer; }
-    .ed-spd.sel { background: #6a4; border-color: #ad6; color: #0d1a05; }
-    .ed-hint { color: #8a7a5a; font-size: 10px; margin-top: 8px; line-height: 1.4; }
+    .ed-teams { display: flex; gap: 7px; }
+    .ed-teams i { width: 30px; height: 30px; border-radius: 7px; cursor: pointer; display: block; box-shadow: inset 0 0 0 1px #0006; }
+    .ed-teams i.on { outline: 2px solid #fff; outline-offset: 2px; }
+    .ed-cats { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; margin-top: 12px; }
+    .ed-cats button { border: 1px solid #5a3d22; background: #1a0f07; color: #b8a27e; border-radius: 8px; padding: 6px 0 5px; cursor: pointer;
+      display: flex; flex-direction: column; align-items: center; gap: 2px; font: 600 10px Inter, sans-serif; }
+    .ed-cats button b { font-size: 17px; line-height: 20px; }
+    .ed-cats button.on { border-color: #e8c04a; color: #f3e6c8; background: #3a2614; }
+    .ed-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+    .ed-btn { border: 1px solid #5a3d22; background: #1a0f07; color: #b8a27e; border-radius: 8px; padding: 6px 2px 5px; cursor: pointer; min-height: 62px;
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font: 600 10.5px Inter, sans-serif; text-align: center; }
+    .ed-btn .spr { width: 32px; height: 32px; display: block; pointer-events: none; }
+    .ed-btn .em { font-size: 22px; line-height: 28px; }
+    .ed-btn .sw { width: 34px; height: 24px; border-radius: 5px; box-shadow: inset 0 0 0 1px #0007; }
+    .ed-btn.sel { border-color: #e8c04a; color: #f3e6c8; background: #3a2614; }
+    .ed-row { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
+    .ed-row label { flex: 0 0 74px; color: #b8a27e; }
+    .ed-row select, .ed-row input { flex: 1 1 auto; min-width: 0; background: #1a0f07; color: #f3e6c8; border: 1px solid #5a3d22; border-radius: 6px; padding: 5px 6px; font: 600 12px Inter, sans-serif; }
+    .ed-res { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 6px 0; }
+    .ed-res label { display: flex; align-items: center; gap: 5px; background: #1a0f07; border: 1px solid #5a3d22; border-radius: 6px; padding: 2px 6px; }
+    .ed-res label span { width: 18px; height: 18px; flex: 0 0 18px; }
+    .ed-res input { width: 100%; min-width: 0; background: none; border: 0; color: #f3e6c8; font: 600 12px Inter, sans-serif; padding: 4px 0; }
+    .ed-techs { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+    .ed-chip { border: 1px solid #5a3d22; background: #1a0f07; color: #b8a27e; border-radius: 7px; padding: 6px 6px; font: 600 11.5px Inter, sans-serif; cursor: pointer; text-align: left; }
+    .ed-chip.sel { border-color: #6aa84f; color: #f3e6c8; background: #24401c; }
+    .ed-sub { font: 600 10.5px Inter, sans-serif; color: #b8a27e; text-transform: uppercase; letter-spacing: .06em; margin: 10px 0 5px; }
+    .ed-hint { color: #8a7a5a; font-size: 11px; margin-top: 14px; line-height: 1.5; }
   `;
   let s = document.createElement('style');
   s.textContent = css;
@@ -169,197 +179,117 @@ function selectByTool(){
   selectToolBtn(btn || null);
 }
 
+// The panel: the Edit/Play switch, Reset, speed and the file actions above three tabs — Place (team, category, the
+// things to place), Players (each team's controller, age, stock and techs), Map (size, seed).
+let edTab = 'place';
+const CATS = [['select', '↖', 'Select'], ['terrain', '🌲', 'Terrain'], ['unit', '⚔️', 'Units'], ['building', '🏰', 'Buildings'], ['erase', '🧹', 'Erase']];
+const ANIMALS = new Set(['sheep', 'bear', 'dragon']);
+let edCat = 'unit';
+function el(tag, cls, txt){ const e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; }
 function buildPalette(){
-  let p = document.createElement('div');
-  p.id = 'editor-panel';
-
-  // Actions
-  let play = document.createElement('button');
-  play.id = 'ed-play'; play.className = 'ed-act';
-  play.textContent = '▶ Play'; play.onclick = togglePlay;
-  p.appendChild(play);
-  let resetBtn = actBtn('↺ Reset', resetToAuthored);
-  resetBtn.title = 'Undo the simulation back to the last time you pressed ▶ Play (keeps your edits from before that Play)';
-  p.appendChild(resetBtn);
-  p.appendChild(actRow(actBtn('📂 Load', loadScenarioFile), actBtn('💾 Save', saveGame)));
-  // Save detail: Full = lossless game snapshot (round-trips a real game);
-  // Compact = scenario spec (fresh entities, carries ages/resources). One
-  // loader reads both.
-  let dBtn = actBtn('Save: ' + (saveDetail === 'full' ? 'Full' : 'Compact'), null);
-  dBtn.onclick = () => { saveDetail = saveDetail === 'full' ? 'compact' : 'full'; dBtn.textContent = 'Save: ' + (saveDetail === 'full' ? 'Full' : 'Compact'); };
-  p.appendChild(dBtn);
-  p.appendChild(actBtn('🗑 Clear', clearWorld));
-
-  // Sim speed (applies live, in edit or play). GAME_SPEED default is 2.
-  let spd = document.createElement('div'); spd.className = 'ed-grid'; spd.style.margin = '3px 0';
-  [2, 4].forEach(v => {
-    let b = document.createElement('button');
-    b.className = 'ed-spd' + (GAME_SPEED === v ? ' sel' : '');
-    b.textContent = v + '×'; b.title = 'Simulation speed ' + v + '×';
-    b.onclick = () => { setGameSpeed(v); [...spd.children].forEach(c => c.classList.toggle('sel', c.textContent === v + '×')); };
-    spd.appendChild(b);
-  });
-  p.appendChild(spd);
-
-  // Team picker (color swatches). Clicking a color selects that team AND
-  // repopulates the whole per-team config block below (controller / difficulty /
-  // age / resources) for it — and everything you then place goes to that team.
-  let nTeams = Math.max(2, NUM_TEAMS);
-  if (tool.team >= nTeams) { tool.team = 0; myTeam = 0; } // clamp after loading a game with fewer teams
-  let h = document.createElement('h3'); h.textContent = 'Team ' + tool.team; p.appendChild(h);
-  h.style.color = teamColor(tool.team);
-  let teamRow = document.createElement('div'); teamRow.className = 'ed-grid';
-  for (let t = 0; t < nTeams; t++){
-    let sw = document.createElement('div');
-    sw.className = 'ed-swatch' + (t === tool.team ? ' sel' : '');
-    sw.style.background = teamColor(t);
-    sw.title = 'Team ' + t;
-    sw.onclick = () => {
-      tool.team = t;
-      myTeam = t; // building ghost color + the side you command in Play follow the picker
-      rebuildPalette(); // repopulate the per-team config block for the newly selected team
-    };
-    teamRow.appendChild(sw);
-  }
-  p.appendChild(teamRow);
-
-  // Selected team's config — controller / difficulty / age / resources. Applied
-  // LIVE (the editor runs the real engine) so a loaded game reflects edits at
-  // once; both Save formats + Reset capture them. Switch teams with the
-  // swatches above to configure another team.
-  let et = tool.team;
-  const applyController = () => {
-    controllers[et] = (controllers[et] === 'human') ? 'human' : ('ai:' + teamDiff[et]);
-    if (typeof teamControllers !== 'undefined' && teamControllers) {
-      teamControllers[et] = parseController(controllers[et]);
-      if (typeof resetAIStates === 'function') resetAIStates();
-    }
-  };
-  let isAI = controllers[et] !== 'human';
-  p.appendChild(selectRow('Plays', ['human','ai'], isAI ? 'ai' : 'human', v => {
-    controllers[et] = (v === 'ai') ? ('ai:' + teamDiff[et]) : 'human';
-    applyController(); rebuildPalette(); // show/hide the difficulty row
-  }));
-  if (isAI){
-    p.appendChild(selectRow('Difficulty', ['easy','standard','hard'], teamDiff[et], v => {
-      teamDiff[et] = v; controllers[et] = 'ai:' + v; applyController();
-    }));
-  }
-  const AGE_NAMES = ['Dark','Feudal','Castle'];
-  p.appendChild(selectRow('Age', AGE_NAMES,
-    AGE_NAMES[(typeof teamAge !== 'undefined' && teamAge ? teamAge[et] : 0) || 0],
-    v => { if (typeof setTeamAge === 'function') setTeamAge(et, AGE_NAMES.indexOf(v)); }));
-  let rs = (typeof resources !== 'undefined' && resources && resources[et]) || {};
-  ['food','wood','gold','stone'].forEach(k => {
-    p.appendChild(inputRow(k, rs[k] != null ? rs[k] : 0,
-      v => { if (resources && resources[et]) resources[et][k] = Math.max(0, v | 0); }));
-  });
-
-  // Selected team's STARTING TECHS — toggle buttons grouped by age, applied
-  // LIVE like age/resources. Checking a Castle tech auto-checks its Feudal
-  // prerequisite (TECH_PREREQ); unchecking a prerequisite drops its
-  // dependent. Toggles re-derive existing entity stats (see
-  // rederiveTeamStats) so they're fully reversible, unlike applyTech's
-  // one-time sweeps.
-  const setTeamTech = (key, on) => {
-    if (typeof teamTechs === 'undefined' || !teamTechs) return;
-    let bit = 1 << UPGRADE_BITS[key];
-    if (on){
-      teamTechs[et] |= bit;
-      let pre = TECH_PREREQ[key];
-      if (pre) teamTechs[et] |= (1 << UPGRADE_BITS[pre]);
-    } else {
-      teamTechs[et] &= ~bit;
-      Object.entries(TECH_PREREQ).forEach(([dep, pre]) => {
-        if (pre === key) teamTechs[et] &= ~(1 << UPGRADE_BITS[dep]);
-      });
-    }
-    rederiveTeamStats(et);
-    rebuildPalette();
-  };
-  let hT = document.createElement('h3'); hT.textContent = 'Techs'; p.appendChild(hT);
-  [[1,'Feudal'],[2,'Castle']].forEach(([age, ageName]) => {
-    let sub = document.createElement('div');
-    sub.textContent = ageName;
-    sub.style.cssText = 'font-size:11px;opacity:.6;margin:4px 0 2px;text-transform:uppercase';
-    p.appendChild(sub);
-    let grid = document.createElement('div'); grid.className = 'ed-grid';
-    Object.keys(UPGRADES).filter(k => UPGRADES[k].age === age).forEach(k => {
-      let c = UPGRADES[k];
-      let on = !!(typeof teamTechs !== 'undefined' && teamTechs && (teamTechs[et] & (1 << UPGRADE_BITS[k])));
-      let b = document.createElement('button');
-      b.className = 'ed-spd' + (on ? ' sel' : '');
-      b.textContent = c.name.replace(' Mail Armor','').replace(' Armor','');
-      b.title = c.name + ' — ' + c.desc;
-      b.onclick = () => setTeamTech(k, !on);
-      grid.appendChild(b);
-    });
-    p.appendChild(grid);
-  });
-  let tAll = document.createElement('div'); tAll.className = 'ed-grid';
-  [['All techs', () => { if (teamTechs) { Object.keys(UPGRADES).forEach(k => teamTechs[et] |= (1 << UPGRADE_BITS[k])); rederiveTeamStats(et); rebuildPalette(); } }],
-   ['No techs',  () => { if (teamTechs) { teamTechs[et] = 0; rederiveTeamStats(et); rebuildPalette(); } }]]
-    .forEach(([txt, fn]) => {
-      let b = document.createElement('button'); b.className = 'ed-spd';
-      b.textContent = txt; b.onclick = fn; tAll.appendChild(b);
-    });
-  p.appendChild(tAll);
-
-  // Terrain
-  addSection(p, 'Terrain', EDITOR_TERRAIN.map(t => {
-    let b = mkBtn(t.slice(0,3), t, 'terr', () => { setTool('terrain', t); selectToolBtn(b); });
-    b.dataset.tool = 'terrain:' + t;
-    b.style.background = (TCOL[TERRAIN[t]] && TCOL[TERRAIN[t]][0]) || '#4a8c2a';
-    return b;
-  }));
-
-  // Units — plus the stance placed units get (a unit-only property, so it lives
-  // with the unit palette rather than floating up by the team config).
-  addSection(p, 'Units', EDITOR_UNITS.map(u => {
-    let b = mkIconBtn(u, UNITS[u].icon, UNITS[u].name, () => { setTool('unit', u); selectToolBtn(b); });
-    b.dataset.tool = 'unit:' + u;
-    return b;
-  }));
-  p.appendChild(selectRow('Stance', STANCES, tool.stance, v => tool.stance = v));
-
-  // Buildings
-  addSection(p, 'Buildings', EDITOR_BLDGS.map(k => {
-    let b = mkIconBtn(k, BLDGS[k].icon, BLDGS[k].name + ' (' + BLDGS[k].w + '×' + BLDGS[k].h + ')',
-      () => { setTool('building', k); selectToolBtn(b); });
-    b.dataset.tool = 'building:' + k;
-    return b;
-  }));
-
-  // Erase
-  let hE = document.createElement('h3'); hE.textContent = 'Erase'; p.appendChild(hE);
-  let eg = document.createElement('div'); eg.className = 'ed-grid';
-  let eb = mkBtn('❌', 'Eraser — click an entity to delete it, or a tile to reset to grass',
-    '', () => { setTool('erase', null); selectToolBtn(eb); });
-  eb.dataset.tool = 'erase:';
-  eg.appendChild(eb); p.appendChild(eg);
-
-  // Map settings
-  let hM = document.createElement('h3'); hM.textContent = 'Map'; p.appendChild(hM);
-  let curSize = MAP_SIZE_KEYS.find(k => MAP_SIZES[k] === MAP) || 'medium';
-  p.appendChild(selectRow('Size', MAP_SIZE_KEYS, curSize, v => {
-    if (entities.length && !confirm('Change map size? This clears the current scene.')) { rebuildPalette(); return; }
-    enterEditor(v);
-  }));
-  p.appendChild(inputRow('Seed', editSeed, v => { editSeed = (parseInt(v,10) || 1) >>> 0; }));
-  // Minimap on/off (upper-right overlay)
-  let mmRow = document.createElement('div'); mmRow.className = 'ed-row';
-  let mmL = document.createElement('label'); mmL.textContent = 'Minimap'; mmRow.appendChild(mmL);
-  let mmB = document.createElement('button'); mmB.className = 'ed-spd' + (minimapOn ? ' sel' : '');
-  mmB.textContent = minimapOn ? 'On' : 'Off';
-  mmB.onclick = () => { minimapOn = !minimapOn; applyMinimap(); mmB.textContent = minimapOn ? 'On' : 'Off'; mmB.classList.toggle('sel', minimapOn); };
-  mmRow.appendChild(mmB); p.appendChild(mmRow);
-
-  let hint = document.createElement('div'); hint.className = 'ed-hint';
-  hint.innerHTML = 'Left-click: place / paint · Right or middle drag: pan · Wheel: zoom · Arrows: pan · Space: Play/Pause';
-  p.appendChild(hint);
-
+  const p = el('div'); p.id = 'editor-panel';
+  // header: title, Edit/Play, Reset + speed, file
+  const head = el('div', 'ed-head'); p.appendChild(head);
+  const title = el('div', 'ed-title', 'Scenario Editor'); title.appendChild(el('span', null, (MAP_SIZE_KEYS.find(k => MAP_SIZES[k] === MAP) || '') + ' · seed ' + editSeed)); head.appendChild(title);
+  const mode = el('div', 'ed-seg'); mode.id = 'ed-mode';
+  const bEdit = el('button', running ? '' : 'on', '✎ Edit'), bPlay = el('button', running ? 'on play' : 'play', '▶ Play');
+  bEdit.onclick = () => { if (running) togglePlay(); }; bPlay.onclick = () => { if (!running) togglePlay(); };
+  mode.append(bEdit, bPlay);
+  const l1 = el('div', 'ed-line'); l1.append(mode); head.appendChild(l1);
+  const l2 = el('div', 'ed-line'), reset = el('button', 'ed-b', '↺ Reset'); reset.title = 'Back to the world as it was when you last pressed Play'; reset.onclick = resetToAuthored;
+  const spd = el('div', 'ed-seg'); [1, 2, 4].forEach(v => { const b = el('button', GAME_SPEED === v ? 'on' : '', v + '×'); b.title = 'Simulation speed ' + v + '×'; b.onclick = () => { setGameSpeed(v); rebuildPalette(); }; spd.appendChild(b); });
+  l2.append(reset, spd); head.appendChild(l2);
+  const l3 = el('div', 'ed-line'), save = el('button', 'ed-b', '💾 Save'), det = el('button', 'ed-b', saveDetail === 'full' ? 'Full' : 'Compact');
+  const load = el('button', 'ed-b', '📂 Open'), clr = el('button', 'ed-b', '🗑 Clear');
+  load.onclick = loadScenarioFile; save.onclick = saveGame; clr.onclick = clearWorld;
+  det.title = 'Save as: Full — a lossless game snapshot; Compact — a scenario spec (fresh entities)'; det.onclick = () => { saveDetail = saveDetail === 'full' ? 'compact' : 'full'; rebuildPalette(); };
+  [load, save, det, clr].forEach(b => { b.style.flex = '1'; l3.appendChild(b); }); head.appendChild(l3);
+  // tabs
+  const tabs = el('div', 'ed-tabs'); [['place', 'Place'], ['players', 'Players'], ['map', 'Map']].forEach(([k, t]) => { const b = el('button', edTab === k ? 'on' : '', t); b.onclick = () => { edTab = k; rebuildPalette(); }; tabs.appendChild(b); });
+  p.appendChild(tabs);
+  const body = el('div', 'ed-body'); p.appendChild(body);
+  const nTeams = Math.max(2, NUM_TEAMS);
+  if (tool.team >= nTeams) { tool.team = 0; myTeam = 0; }   // (after loading a game with fewer teams)
+  const teamChips = () => { const r = el('div', 'ed-teams'); for (let t = 0; t < nTeams; t++) { const i = el('i', t === tool.team ? 'on' : ''); i.style.background = teamColor(t); i.title = 'Player ' + (t + 1);
+    i.onclick = () => { tool.team = t; myTeam = t; rebuildPalette(); }; r.appendChild(i); } return r; };
+  if (edTab === 'place') buildPlaceTab(body, teamChips);
+  else if (edTab === 'players') buildPlayersTab(body, teamChips);
+  else buildMapTab(body);
   document.body.appendChild(p);
-  selectByTool(); // keep the active tool highlighted across rebuilds
+  if (!byId('ed-handle')) { const h = el('button', null, '◀'); h.id = 'ed-handle'; h.title = 'Show / hide the editor'; h.onclick = () => setPanelOpen(!document.body.classList.contains('ed-open')); document.body.appendChild(h); }
+  byId('ed-handle').textContent = document.body.classList.contains('ed-open') ? '◀' : '▶';
+  selectByTool();
+}
+function setPanelOpen(on){ document.body.classList.toggle('ed-open', on); const h = byId('ed-handle'); if (h) h.textContent = on ? '◀' : '▶'; if (typeof onResize === 'function') onResize(); }
+function itemBtn(kind, key, label, visual){
+  const b = el('button', 'ed-btn'); b.dataset.tool = kind + ':' + (key == null ? '' : key); b.title = label;
+  if (visual) b.appendChild(visual); b.appendChild(el('span', null, label));
+  b.onclick = () => { setTool(kind, key); selectToolBtn(b); }; return b;
+}
+function iconOf(key, emoji){ const sk = spriteKeyFor(key); if (sk) { const d = el('div', 'spr sprite-icon icon-' + sk); return d; } return el('span', 'em', emoji || '?'); }
+function buildPlaceTab(body, teamChips){
+  body.appendChild(el('h3', null, 'Place for')); body.appendChild(teamChips());
+  const cats = el('div', 'ed-cats'); const cur = tool.kind === 'select' ? 'select' : tool.kind;
+  CATS.forEach(([k, e, t]) => { const b = el('button', cur === k ? 'on' : ''); b.appendChild(el('b', null, e)); b.appendChild(el('span', null, t));
+    b.onclick = () => { edCat = k; if (k === 'select' || k === 'erase') setTool(k, null); else if (tool.kind !== k) setTool(k, k === 'terrain' ? 'FOREST' : k === 'unit' ? 'villager' : 'HOUSE'); rebuildPalette(); };
+    cats.appendChild(b); });
+  body.appendChild(cats);
+  const grid = (title, items) => { body.appendChild(el('h3', null, title)); const g = el('div', 'ed-grid'); items.forEach(b => g.appendChild(b)); body.appendChild(g); };
+  if (cur === 'terrain') grid('Terrain', EDITOR_TERRAIN.map(t => { const sw = el('div', 'sw'); sw.style.background = (TCOL[TERRAIN[t]] && TCOL[TERRAIN[t]][0]) || '#4a8c2a';
+    return itemBtn('terrain', t, t[0] + t.slice(1).toLowerCase(), sw); }));
+  else if (cur === 'unit') {
+    grid('Units', EDITOR_UNITS.filter(u => !ANIMALS.has(u)).map(u => itemBtn('unit', u, UNITS[u].name, iconOf(u, UNITS[u].icon))));
+    grid('Animals', EDITOR_UNITS.filter(u => ANIMALS.has(u)).map(u => itemBtn('unit', u, UNITS[u].name, iconOf(u, UNITS[u].icon))));
+    body.appendChild(el('h3', null, 'Stance')); const st = el('div', 'ed-seg');
+    STANCES.forEach(k => { const b = el('button', tool.stance === k ? 'on' : '', { aggressive: 'Aggr.', defensive: 'Def.', standground: 'Hold', passive: 'Passive' }[k]); b.onclick = () => { tool.stance = k; ghostKey = ''; rebuildPalette(); }; st.appendChild(b); });
+    body.appendChild(st);
+  }
+  else if (cur === 'building') grid('Buildings', EDITOR_BLDGS.map(k => itemBtn('building', k, BLDGS[k].name, iconOf(k, BLDGS[k].icon))));
+  const hint = el('div', 'ed-hint');
+  hint.textContent = cur === 'select' ? 'Click and drag to select, as in the game — the panel on the right shows what you picked.'
+    : cur === 'erase' ? 'Click a unit or building to remove it, or a tile to clear it back to grass. Drag to sweep.'
+    : 'Click to place, drag to paint a row. Walls: drag a run. Right-drag pans, the wheel zooms — in 2D and 3D.';
+  body.appendChild(hint);
+}
+function buildPlayersTab(body, teamChips){
+  body.appendChild(el('h3', null, 'Player')); body.appendChild(teamChips());
+  const et = tool.team;
+  const applyController = () => { controllers[et] = (controllers[et] === 'human') ? 'human' : ('ai:' + teamDiff[et]);
+    if (typeof teamControllers !== 'undefined' && teamControllers) { teamControllers[et] = parseController(controllers[et]); if (typeof resetAIStates === 'function') resetAIStates(); } };
+  const isAI = controllers[et] !== 'human';
+  body.appendChild(el('div', 'ed-sub', 'Player ' + (et + 1)));
+  body.appendChild(selectRow('Played by', ['human', 'ai'], isAI ? 'ai' : 'human', v => { controllers[et] = v === 'ai' ? 'ai:' + teamDiff[et] : 'human'; applyController(); rebuildPalette(); }));
+  if (isAI) body.appendChild(selectRow('Difficulty', ['easy', 'standard', 'hard'], teamDiff[et], v => { teamDiff[et] = v; controllers[et] = 'ai:' + v; applyController(); }));
+  const AGE_NAMES = ['Dark', 'Feudal', 'Castle'];
+  body.appendChild(selectRow('Age', AGE_NAMES, AGE_NAMES[(typeof teamAge !== 'undefined' && teamAge ? teamAge[et] : 0) || 0], v => { if (typeof setTeamAge === 'function') setTeamAge(et, AGE_NAMES.indexOf(v)); }));
+  body.appendChild(el('div', 'ed-sub', 'Stockpile'));
+  const rs = (typeof resources !== 'undefined' && resources && resources[et]) || {}, res = el('div', 'ed-res');
+  ['food', 'wood', 'gold', 'stone'].forEach(k => { const l = el('label'); l.title = k; l.appendChild(el('span', 'res-mini-icon icon-' + k)); const inp = el('input'); inp.type = 'number'; inp.min = 0; inp.value = rs[k] != null ? rs[k] : 0;
+    inp.onchange = () => { if (resources && resources[et]) resources[et][k] = Math.max(0, inp.value | 0); }; l.appendChild(inp); res.appendChild(l); });
+  body.appendChild(res);
+  // starting techs, by age (a Castle tech brings its Feudal prerequisite; dropping a prerequisite drops what needs it)
+  const setTeamTech = (key, on) => { if (typeof teamTechs === 'undefined' || !teamTechs) return; const bit = 1 << UPGRADE_BITS[key];
+    if (on) { teamTechs[et] |= bit; const pre = TECH_PREREQ[key]; if (pre) teamTechs[et] |= (1 << UPGRADE_BITS[pre]); }
+    else { teamTechs[et] &= ~bit; Object.entries(TECH_PREREQ).forEach(([dep, pre]) => { if (pre === key) teamTechs[et] &= ~(1 << UPGRADE_BITS[dep]); }); }
+    rederiveTeamStats(et); rebuildPalette(); };
+  body.appendChild(el('h3', null, 'Techs'));
+  [[1, 'Feudal'], [2, 'Castle']].forEach(([age, name]) => { body.appendChild(el('div', 'ed-sub', name)); const g = el('div', 'ed-techs');
+    Object.keys(UPGRADES).filter(k => UPGRADES[k].age === age).forEach(k => { const on = !!(teamTechs && (teamTechs[et] & (1 << UPGRADE_BITS[k])));
+      const b = el('button', 'ed-chip' + (on ? ' sel' : ''), (on ? '✓ ' : '') + UPGRADES[k].name.replace(' Mail Armor', '').replace(' Armor', '')); b.title = UPGRADES[k].name + ' — ' + UPGRADES[k].desc; b.onclick = () => setTeamTech(k, !on); g.appendChild(b); });
+    body.appendChild(g); });
+  const all = el('div', 'ed-line'); all.style.marginTop = '8px';
+  [['All techs', () => { if (teamTechs) { Object.keys(UPGRADES).forEach(k => teamTechs[et] |= (1 << UPGRADE_BITS[k])); rederiveTeamStats(et); rebuildPalette(); } }],
+   ['No techs', () => { if (teamTechs) { teamTechs[et] = 0; rederiveTeamStats(et); rebuildPalette(); } }]].forEach(([t, fn]) => { const b = el('button', 'ed-b', t); b.style.flex = '1'; b.onclick = fn; all.appendChild(b); });
+  body.appendChild(all);
+}
+function buildMapTab(body){
+  body.appendChild(el('h3', null, 'Map'));
+  const curSize = MAP_SIZE_KEYS.find(k => MAP_SIZES[k] === MAP) || 'medium';
+  body.appendChild(selectRow('Size', MAP_SIZE_KEYS, curSize, v => { if (entities.length && !confirm('Change map size? This clears the current scene.')) { rebuildPalette(); return; } enterEditor(v); }));
+  body.appendChild(inputRow('Seed', editSeed, v => { editSeed = (parseInt(v, 10) || 1) >>> 0; rebuildPalette(); }));
+  const hint = el('div', 'ed-hint');
+  hint.innerHTML = 'Edit: click to place or paint, right/middle-drag to pan, wheel to zoom, arrows to pan, Space to Play.<br>Play: it is the game — select, order, and use its own buttons; Reset returns to the world as it was when you pressed Play.';
+  body.appendChild(hint);
 }
 
 function rebuildPalette(){
@@ -395,8 +325,10 @@ function inputRow(label, cur, fn){
 
 function setTool(kind, key){
   tool.kind = kind; tool.key = key;
-  syncPlacing();
+  syncPlacing(); syncGameInput();
 }
+// The game's own input (select, orders, its HUD) runs in Play and with the Select tool; the editor's placement otherwise
+function syncGameInput(){ window.__editorGameInput = running || tool.kind === 'select'; if (!window.__editorGameInput) { selected.length = 0; } }
 
 // Show/hide the upper-right minimap overlay (CSS in injectStyle). render()
 // draws the minimap every frame; toggling the body class resizes the wrap, so
@@ -412,6 +344,7 @@ function applyMinimap(){
 // (so the game's mousedown never treats it as a build order).
 function syncPlacing(){
   placing = (!window.__editorPlaying && tool.kind === 'building') ? tool.key : null;
+  if (typeof syncGameInput === 'function') window.__editorGameInput = running || tool.kind === 'select';
 }
 
 // A detached, fully-formed unit used only to preview a placement (the engine
@@ -580,11 +513,11 @@ function parseController(c){
   }
   return { type:'human' };
 }
+// the panel shows the mode; Play tucks the panel away (it is the game then), Edit brings it back
 function updatePlayBtn(){
-  let b = byId('ed-play');
-  if (!b) return;
-  b.textContent = running ? '⏸ Pause' : '▶ Play';
-  b.classList.toggle('running', running);
+  if (!byId('editor-panel')) return;
+  if (running) setPanelOpen(false); else if (window.innerWidth >= 760) setPanelOpen(true);   // (a phone: as it was left)
+  rebuildPalette();
 }
 
 // Restore the last-Play checkpoint (undo the sim since then), keeping the user's
@@ -846,7 +779,7 @@ function tileDiamond(tx, ty, w, h, col, alpha){
 }
 
 function drawEditorCursor(){
-  if (window.__editorPlaying) return;              // Play mode: no placement cursor
+  if (window.__editorGameInput) return;            // Play / Select: no placement cursor
   if (map.length === 0 || typeof mouseX !== 'number') return;
   let t = screenToTile(mouseX, mouseY);
   if (!t || t.x < 0 || t.y < 0 || t.x >= MAP || t.y >= MAP) return;
@@ -880,7 +813,7 @@ function drawEditorCursor(){
 function bindInput(){
   // Keep the mouse position current (screenToTile reads mouseX/mouseY).
   C.addEventListener('mousemove', e => {
-    if (window.__editorPlaying) return; // Play mode: the game owns the cursor
+    if (window.__editorGameInput) return; // Play / Select: the game owns the cursor
     mouseX = e.clientX; mouseY = e.clientY;
     if (panning){
       camX -= (e.clientX - panLastX) / ZOOM;
@@ -895,7 +828,7 @@ function bindInput(){
     }
   });
   C.addEventListener('mousedown', e => {
-    if (window.__editorPlaying) return; // Play mode: game handles select/command
+    if (window.__editorGameInput) return; // Play / Select: the game handles select and orders
     if (e.button === 1 || e.button === 2){ // middle/right = pan
       panning = true; panLastX = e.clientX; panLastY = e.clientY; e.preventDefault(); return;
     }
@@ -919,6 +852,29 @@ function bindInput(){
     painting = false; panning = false;
   });
   C.addEventListener('contextmenu', e => e.preventDefault());
+  // The 3D view: in Edit, a left press on its canvas is the editor's (placing, painting, walls) — taken before the
+  // view's own input, run with the 3D pick standing in for screenToTile (window.__pick3D, iso.js). Right / middle drag
+  // and the wheel stay the view's (pan, orbit, zoom); so does every press in Play or with the Select tool.
+  const is3D = t => t && t.tagName === 'CANVAS' && t.hasAttribute && t.hasAttribute('data-engine');
+  let ed3D = false;
+  const at3D = (e, fn) => { const p = window.__povPickAt && window.__povPickAt(e.clientX, e.clientY); if (!p) return; mouseX = e.clientX; mouseY = e.clientY;
+    window.__pick3D = p; try { fn(); } finally { window.__pick3D = null; } };
+  window.addEventListener('pointerdown', e => {
+    if (!is3D(e.target) || window.__editorGameInput || e.button !== 0) return;
+    e.stopImmediatePropagation(); e.preventDefault(); ed3D = true;
+    at3D(e, () => {
+      if (tool.kind === 'building' && typeof isWallBtype === 'function' && isWallBtype(tool.key)) { startWallDrag(mouseX, mouseY); wallDragging = true; return; }
+      const t = screenToTile(mouseX, mouseY); if (!t) return; applyTool(t.x, t.y);
+      if (tool.kind === 'terrain' || tool.kind === 'unit' || tool.kind === 'erase') painting = true; });
+  }, true);
+  window.addEventListener('pointermove', e => {
+    if (!ed3D) return; e.stopImmediatePropagation();
+    at3D(e, () => { if (wallDragging) { updateWallDrag(mouseX, mouseY); return; } if (painting) { const t = screenToTile(mouseX, mouseY); if (t) applyTool(t.x, t.y); } });
+  }, true);
+  window.addEventListener('pointerup', e => {
+    if (!ed3D) return; e.stopImmediatePropagation(); ed3D = false;
+    at3D(e, () => { if (wallDragging) { finalizeEditorWall(); wallDragging = false; } painting = false; });
+  }, true);
   // Wheel/trackpad zoom+pan is handled by the GAME's wheel listener (input.js),
   // which now runs in editor edit mode too — so pinch-zoom, two-finger-swipe
   // pan and wheel-notch zoom-around-cursor match normal gameplay exactly. (No
@@ -942,7 +898,7 @@ function bindInput(){
   // mouseup (input.js) then drive/end minimapDragging, unguarded, for free.
   if (typeof MC !== 'undefined' && MC){
     MC.addEventListener('mousedown', e => {
-      if (!minimapOn || typeof minimapJump !== 'function') return;
+      if (!minimapOn || window.__editorGameInput || typeof minimapJump !== 'function') return;   // (Play / Select: the game's own)
       e.preventDefault(); e.stopPropagation();
       minimapJump(e.clientX, e.clientY); // fresh click: respects the diamond hit-test
       minimapDragging = true;            // subsequent window mousemoves keep panning
@@ -958,6 +914,7 @@ let _origRender = render;
 render = function(){ _origRender(); if (window.__editorMode) drawEditorCursor(); };
 
 injectStyle();
+document.body.classList.toggle('ed-open', window.innerWidth >= 760);   // (a phone: the game first, the panel a tab away)
 bindInput();
 enterEditor('medium'); // builds the world, then the palette (rebuildPalette)
 

@@ -73,6 +73,7 @@ function detEntityHash(e){
   h = detMix(h, e.garrisonedIn == null ? -1 : e.garrisonedIn);
   h = detMix(h, e.complete ? 1 : 0);
   h = detMix(h, e.setup || 0);   // a trebuchet's set-up clock (sim-read: gates its moving and its shooting)
+  if (e.guard) { const g = e.guard; h = detMixFloat(h, g.x); h = detMixFloat(h, g.y); h = detMix(h, g.tgt == null ? -1 : g.tgt); h = detMix(h, g.cd); h = detMix(h, g.scan); }   // a barracks' yard guard (sim-read)
   // Research rides the building entity — hash it so a divergent
   // research clock trips the checksum before it silently lands a mistimed
   // age-up or tech. target is a numeric age index OR a string tech key; fold
@@ -202,7 +203,7 @@ function detEntityHash(e){
 // flags a key: fold it into detEntityHash AND list it in DET_HASHED_KEYS if the
 // sim reads it on a later tick; otherwise add it to DET_UNHASHED_KEYS.
 const DET_HASHED_KEYS = new Set([
-  'id','type','btype','utype','team','x','y','hp','task','target','buildTarget',
+  'id','type','btype','utype','team','x','y','hp','task','target','buildTarget','guard',
   'garrisonTarget','path','moveT','progress','carrying','carryType','atkCooldown',
   'gatherCooldown','garrisonedIn','complete','research','leashCooling','atk','range',
   'speed','carryMax','maxHp','exhausted','trainTick','buildProgress','workTick',

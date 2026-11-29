@@ -142,3 +142,11 @@ in [`../docs/aoe2-ai-behavior.md`](../docs/aoe2-ai-behavior.md) (§11–12).
 
 *Age of Empires II* is a Microsoft / Ensemble Studios title; this project is an
 independent fan reimplementation and includes no original game assets or data.
+
+## Trailer (`tools/trailer/`)
+
+The game trailer, captured from the real game: each scene script (`s1` the town, `s2-walls`, `s3-army`, `s4-city`,
+`s4-siege`, `s5-views` 2D↔3D, `s6-dragon`) stages a scene and plays it on a virtual clock (`lib.js` drives the game's own
+loops one 30 fps frame per capture, with title cards and crossfades), then encodes it. `build.sh` renders them all and
+cuts the trailer; `build.sh cut` re-cuts only, `build.sh s4-city` re-renders one scene. Output goes to the git-ignored
+`tools/trailer/out/` (`trailer.mp4` plus a contact sheet per scene). Needs ffmpeg; scenes run one at a time, niced.

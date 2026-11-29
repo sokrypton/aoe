@@ -324,7 +324,7 @@ function drawCorpse(c){
   
   let { ox, oy } = getUnitGroupOffset(c.id);
   sx += ox; sy += oy;
-  let age = performance.now() - c.deathTime;
+  let age = corpseAge(c);
 
   // AoE2-style death sequence, staged instead of popping in flat:
   // (1) the unit's own rig plays its death (a fall, a thrown rider, a rolled beast) with a dust puff as it lands;
@@ -1202,10 +1202,10 @@ const trebStage = s => TREB_STAGES[TREB_STAGES.reduce((k, a, i) => s >= a ? i : 
 // since the last (viewer-only; a tick's worth at most)
 const _trebSetup = new WeakMap();
 function trebSetupDrawn(e){
-  const v = e.setup || 0, now = performance.now(); let S = _trebSetup.get(e);
+  const v = e.setup || 0, now = artNow(); let S = _trebSetup.get(e);
   if (!S) _trebSetup.set(e, S = { v, dir: 0, at: now });
   if (v !== S.v) { S.dir = Math.sign(v - S.v); S.v = v; S.at = now; }
-  const step = typeof timeStep === 'number' && timeStep > 0 ? timeStep : 1000 / TPS, f = Math.min(1, (now - S.at) / step);
+  const step = 1000 / (TPS * ART_SPEED), f = Math.min(1, Math.max(0, now - S.at) / step);   // (a tick on the art's clock)
   return Math.max(0, Math.min(1, (v + S.dir * f) / TREB_SETUP));
 }
 function trebPose(e){
@@ -1690,12 +1690,12 @@ const SHEEP_DEAD_HALF = 0.19;                                                   
 function drawSheep2D(e){
   let a = sheep2DState.get(e.id); if (!a) sheep2DState.set(e.id, a = { px: e.x, py: e.y, hd: (e.dir || 0) * Math.PI / 4 });
   const dead = e.utype === 'sheep_carcass';
-  if (dead) { const now = performance.now(); a.deadAt = a.deadAt || (a.P ? now : now - 2000);   // (seen already dead: lying)
-    const age = now - a.deadAt, p = Math.min(1, age / 600);
+  if (dead) { const now = artNow(); a.deadAt = a.deadAt || (a.P ? now : now - 2000);   // (seen already dead: lying)
+    const age = Math.max(0, now - a.deadAt), p = Math.min(1, age / 600);
     a.rot = (Math.PI / 2.1) * p * p * (age > 600 && age < 900 ? 1 + 0.07 * Math.sin((age - 600) / 300 * Math.PI) : 1);   // accelerating, an impact recoil
     a.P = { bob: 0, breath: 0, neck: -0.35 * p, look: 0, legs: [0, 1, 2, 3].map(i => ({ ang: (i < 2 ? -0.45 : 0.45) * p, up: 0 })) }; }
   else if (!window._maskDraw || !a.P) {
-    const now = performance.now(), dt = a.last ? Math.min(0.1, (now - a.last) / 1000) : 1 / 60; a.last = now;
+    const now = artNow(), dt = a.last ? Math.min(0.25, Math.max(0, now - a.last) / 1000) : 1 / 60; a.last = now;
     const [mx, my] = walkedSince(a, e), moved = Math.hypot(mx, my);
     if (moved > 1e-4) { const c = Math.min(1, moved / 1.5), ux = mx / moved, uy = my / moved; a.cx = (a.cx ?? ux) + (ux - (a.cx ?? ux)) * c; a.cy = (a.cy ?? uy) + (uy - (a.cy ?? uy)) * c; }
     if (isUnitMoving(e)) a.walkT = now;
@@ -2063,7 +2063,16 @@ function militiaPose(kind, t, eq){
   const it = villagerIdlePose(t).torso; // two-handed: the body turned a little toward the sword side, so the far arm reaches round the chest
   return { hands, weapon: { hand, dir }, torso: two ? { ...it, yaw: it.yaw - 0.12 } : it, headYaw: kind === 'idle' ? villagerIdlePose(t).headYaw * 0.5 : 0, feet: walk ? walk.feet : L.feet, bob: walk ? walk.bob : 0, shieldHand: hands[0] };
 }
+// two poses' blend (u 0 → a, 1 → b): numbers and arrays of them eased between, anything else a's then b's
+function blendPose(a, b, u){
+  if (typeof a === 'number' && typeof b === 'number') return a + (b - a) * u;
+  if (Array.isArray(a) && Array.isArray(b) && a.length === b.length) return a.map((v, i) => blendPose(v, b[i], u));
+  if (a && b && typeof a === 'object' && typeof b === 'object' && !Array.isArray(a)) { const o = {}; for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) o[k] = k in a && k in b ? blendPose(a[k], b[k], u) : (k in a ? a : b)[k]; return o; }
+  return u < 0.5 ? a : b;
+}
 function spearmanPose(kind, t, eq){
+  // 'ready': from standing, the spear upright (t 0), down to the thrust's guard, levelled at the hip (t 1)
+  if (kind === 'ready') return blendPose(spearmanPose('idle', 0, eq), spearmanPose('attack', 0, eq), easeC(Math.max(0, Math.min(1, t))));
   if (kind === 'attack') { // spear held low, the rear hand at the hip, driven forward and up in a lunge and drawn back
     const th = t < 0.3 ? easeC(t / 0.3) * 0.25 : t < 0.5 ? 0.25 - 1.25 * easeC((t - 0.3) / 0.2) : -1 + easeC((t - 0.5) / 0.5);
     const d = -th * 6, dir = [1, 0.3, -0.26];                                                // + forward: a deep thrust
@@ -2201,13 +2210,13 @@ function roofShot(p){
 }
 // ---- A Castle's garrison (both views; viewer-only, from the sim's garrison, reload and arrows) ----
 // Its garrisoned villagers man the four tower tops first (two a tower, the front ones first: CASTLE_TOWERS), aiming and
-// loosing its volleys from there; the rest stroll in the courtyard between the curtain walls and the keep. Each comes
-// in by the gate, under the portcullis, from where it went in (the sim parks it mid-footprint at once), and a tower's
-// two climb its stair from the yard corner at its foot. Coords: tiles from the footprint's corner (CASTLE_PARTS' u, v);
+// loosing its volleys from there; the rest stroll in the courtyard between the curtain walls and the keep. Each is in
+// its place from the moment it goes in (the sim parks it mid-footprint at once); one moved up to a tower climbs its
+// stair from the yard corner at its foot. Coords: tiles from the footprint's corner (CASTLE_PARTS' u, v);
 // its sim tile is e.x - 0.5 + u. A tower top's floor: its crown's top, CASTLE_TOP art px up.
-const YARD_LO = 1.15, YARD_HI = 2.85, YARD_OUT = [-0.4, 4.4], YARD_GATE = [2, 4.4], YARD_IN = [2, YARD_HI], CASTLE_TOP = 51;
+const YARD_LO = 1.15, YARD_HI = 2.85, CASTLE_TOP = 51;
 const YARD_SPOTS = [[YARD_LO, YARD_LO], [YARD_HI, YARD_LO], [YARD_HI, YARD_HI], [YARD_LO, YARD_HI], [1.25, 3.25], [2.75, 3.25]];
-for (const t of [1.3, 1.7, 2.3, 2.7]) YARD_SPOTS.push([t, 0.75], [3.25, t], [0.75, t]);   // (the front side keeps the gate's way clear)
+for (const t of [1.3, 1.7, 2.3, 2.7]) YARD_SPOTS.push([t, 0.75], [3.25, t], [0.75, t], [t, 3.25]);
 // the tower tops' posts: [u, v] of its tile corner, the post beside its middle, facing out (hd), the yard corner below
 const CASTLE_TOWERS = [[3, 3], [0, 3], [3, 0], [0, 0]].map(([tu, tv]) => { const du = tu ? 1 : -1, dv = tv ? 1 : -1, k = 0.2 / Math.SQRT2;
   return { tu, tv, foot: [tu ? YARD_HI : YARD_LO, tv ? YARD_HI : YARD_LO], hd: Math.atan2(dv, du),
@@ -2231,12 +2240,12 @@ function loopRoute(P, Q, lo, hi){
 }
 const yardHash = (a, b) => { let h = (a * 374761393 + b * 668265263) | 0; h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
 const castleYards = new WeakMap();
+const CASTLE_TOPS_HP = 0.55;
 function castleYard(e){
-  let Y = castleYards.get(e); const fresh = !Y || animTick - Y.at > 30;   // (first seen, or back in view: all already in place)
-  if (!Y) castleYards.set(e, Y = { figs: new Map(), at: animTick, gate: 0, pulse: 0, near: new Map(), posts: CASTLE_POSTS.map(() => null), cdLast: null, firedAt: null, aim: null, volley: -1, shot: 0 });
+  let Y = castleYards.get(e);
+  if (!Y) castleYards.set(e, Y = { figs: new Map(), at: animTick, posts: CASTLE_POSTS.map(() => null), cdLast: null, firedAt: null, aim: null, volley: -1, shot: 0 });
   const dt = Math.max(0, Math.min(10, animTick - Y.at)); Y.at = animTick;
   const ox = e.x - 0.5, oy = e.y - 0.5;
-  if (dt > 0 || fresh) for (const u of entities) if (u.task === 'garrison' && u.garrisonTarget === e.id && !u.garrisonedIn) Y.near.set(u.id, [u.x - ox, u.y - oy]);   // (once a tick of the clock: a frame draws it more than once)
   // shooting: a volley just loosed (its reload jumped back up), at the mark its arrows fly to (roofCrew's reading)
   const cd = e.atkCooldown || 0;
   if (cd > T30(6) && (Y.cdLast == null || cd > Y.cdLast)) Y.firedAt = tick;
@@ -2244,23 +2253,26 @@ function castleYard(e){
   Y.firing = Y.firedAt != null && tick - Y.firedAt < BUILDING_RELOAD + T30(6);
   if (Y.firing) for (const p of projectiles) if (p.attackerId === e.id) { Y.aim = [p.tx - ox, p.ty - oy]; break; }
   const G = e.complete && e.garrison ? e.garrison : [], live = new Set(G);
-  for (const id of [...Y.figs.keys()]) if (!live.has(id)) { const f = Y.figs.get(id); if (f.post != null) Y.posts[f.post] = null; Y.figs.delete(id); Y.pulse = T30(40); }   // (out: the sim sets it outside at once; the gate lifts after it)
+  for (const id of [...Y.figs.keys()]) if (!live.has(id)) { const f = Y.figs.get(id); if (f.post != null) Y.posts[f.post] = null; Y.figs.delete(id); }   // (out: the sim sets it outside at once; the gate lifts after it)
   const taken = new Set(); for (const f of Y.figs.values()) if (f.post == null) taken.add(f.spot);
   const freeSpot = (id, k) => { const n = YARD_SPOTS.length; let i = Math.floor(yardHash(id, k) * n); for (let j = 0; j < n && taken.has(i); j++) i = (i + 1) % n; return i; };
   const toPost = (f, k) => { Y.posts[k] = f.id; f.post = k; taken.delete(f.spot); f.spot = -1; };
+  // (its towers broken down — below CASTLE_TOPS_HP the damaged model's walls are coming down: pov3d's buildingDamage —
+  // nobody stands up them: those up there are at the foot of their tower, in the yard)
+  const towersUp = e.hp >= e.maxHp * CASTLE_TOPS_HP;
+  if (!towersUp) for (const f of Y.figs.values()) if (f.post != null) { const T = CASTLE_TOWERS[CASTLE_POSTS[f.post].t];
+    Y.posts[f.post] = null; f.post = null; f.top = false; f.climb = 0; f.route = []; [f.u, f.v] = T.foot; f.spot = freeSpot(f.id, f.n); taken.add(f.spot); }
   for (const id of G) if (!Y.figs.has(id)) {
-    const v = entitiesById.get(id), at = Y.near.get(id); Y.near.delete(id);
-    const f = { id, spot: -1, post: null, n: 0, female: !!(v && v.female), u: 0, v: 0, hd: 0, walk: 0, wait: yardHash(id, 99) * T30(300), route: [], inbound: false, climb: 0, top: false };
-    const k = Y.posts.indexOf(null);
+    const v = entitiesById.get(id);
+    const f = { id, spot: -1, post: null, n: 0, female: !!(v && v.female), u: 0, v: 0, hd: 0, walk: 0, wait: yardHash(id, 99) * T30(300), route: [], climb: 0, top: false };
+    const k = towersUp ? Y.posts.indexOf(null) : -1;
     if (k >= 0) toPost(f, k); else { f.spot = freeSpot(id, 0); taken.add(f.spot); }
     const Q = f.post != null ? CASTLE_TOWERS[CASTLE_POSTS[k].t].foot : YARD_SPOTS[f.spot];
-    if (fresh) { if (f.post != null) { f.top = true; [f.u, f.v] = CASTLE_POSTS[k].at; f.hd = CASTLE_TOWERS[CASTLE_POSTS[k].t].hd; } else { [f.u, f.v] = Q; f.hd = Math.atan2(2 - Q[1], 2 - Q[0]); } }
-    else { const S = at && Math.hypot(at[0] - 2, at[1] - 2) < 5 ? at : YARD_GATE;   // (from where it stood; out of the way: the gate)
-      f.u = S[0]; f.v = S[1]; f.inbound = true; f.route = [...loopRoute(S, YARD_GATE, ...YARD_OUT), YARD_IN, ...loopRoute(YARD_IN, Q, YARD_LO, YARD_HI)]; }
+    if (f.post != null) { f.top = true; [f.u, f.v] = CASTLE_POSTS[k].at; f.hd = CASTLE_TOWERS[CASTLE_POSTS[k].t].hd; } else { [f.u, f.v] = Q; f.hd = Math.atan2(2 - Q[1], 2 - Q[0]); }
     Y.figs.set(id, f);
   }
   // a post left empty: the first in the yard goes up to it
-  for (let k = 0; k < Y.posts.length; k++) if (Y.posts[k] == null) { const f = G.map(id => Y.figs.get(id)).find(f => f && f.post == null && !f.inbound); if (!f) break;
+  for (let k = 0; towersUp && k < Y.posts.length; k++) if (Y.posts[k] == null) { const f = G.map(id => Y.figs.get(id)).find(f => f && f.post == null); if (!f) break;
     toPost(f, k); f.route = loopRoute([f.u, f.v], CASTLE_TOWERS[CASTLE_POSTS[k].t].foot, YARD_LO, YARD_HI); }
   for (const f of Y.figs.values()) {
     if (f.top) { const T = CASTLE_TOWERS[CASTLE_POSTS[f.post].t]; f.moving = false;
@@ -2270,7 +2282,7 @@ function castleYard(e){
     while (step > 0 && f.route.length) {
       const [tu, tv] = f.route[0], du = tu - f.u, dv = tv - f.v, d = Math.hypot(du, dv);
       if (d > 1e-6) f.hd = Math.atan2(dv, du);
-      if (d <= step) { f.u = tu; f.v = tv; f.walk += d; step -= d; if (f.route.shift() === YARD_IN) f.inbound = false; continue; }
+      if (d <= step) { f.u = tu; f.v = tv; f.walk += d; step -= d; f.route.shift(); continue; }
       f.u += du / d * step; f.v += dv / d * step; f.walk += step; step = 0;
     }
     f.moving = f.route.length > 0;
@@ -2283,13 +2295,107 @@ function castleYard(e){
     f.route = loopRoute([f.u, f.v], YARD_SPOTS[f.spot], YARD_LO, YARD_HI);
     f.wait = T30(240) + yardHash(f.id, f.n) * T30(600); f.moving = true;
   }
-  // the portcullis: up while one comes in through it (from a tile and a half out) or just after one went out
-  let want = (Y.pulse -= dt) > 0;
-  for (const f of Y.figs.values()) if (f.inbound && (Math.hypot(f.u - YARD_GATE[0], f.v - YARD_GATE[1]) < 1.5 || (f.v > 3 && Math.abs(f.u - 2) < 0.5))) want = true;
-  Y.gate = Math.max(0, Math.min(1, Y.gate + (want ? 0.06 : -0.03) * dt));
   Y.list = G.map(id => Y.figs.get(id)).filter(f => f && f.climb <= 0);   // (on the stair: out of sight)
   Y.ox = ox; Y.oy = oy;
   return Y;
+}
+// ---- A barracks' yard guard, drawn (both views; viewer-only — the guard himself is the sim's: e.guard, logic.js) ----
+// Engaged (the sim's guard has a foe, or is off his post): drawn where the sim has him, his thrust on his reload. At
+// peace: the drill, the viewer's own — bouts of thrusts at the dummy, rests, a walk round it now and then (the Dark
+// Age's two taken in turn); an enemy near the yard: on guard, facing it, pacing. The barracks down: he falls with it,
+// lies SPEAR_LIE and goes. World tiles in pov3d's frame (a tile's centre at +0.5); hd as the 2D's (atan2 of z over
+// x). Stepped once a tick of the animation clock (yardCrewsStep), whichever view draws.
+const SPEAR_ALERT = 4, SPEAR_LIE = 180, SPEAR_READY = 10;   // (SPEAR_READY: a third of a second to level the spear, or raise it)   // (SPEAR_LIE: animTick ticks, authored at 30 a second)
+const SPEAR_THRUST = TPS / (30 * UNITS.spearman.rof);   // (a thrust's rate an animTick: a spearman's own reload)
+const yardCrews = new Map();   // barracks id → { e, team, age, figs, fellAt }
+let yardCrewsAt = -1;
+function barracksCrew(e){
+  let c = yardCrews.get(e.id); const age = (teamAge && isPlayerTeam(e.team)) ? teamAge[e.team] : 0;
+  if (c && c.age === age) return c;
+  const W = (A, B) => { const p = barracksYardAt(e, A, B); return [p.x + 0.5, p.y + 0.5]; };
+  const dummies = barracksDummies(age).map(([A, B]) => { const p = W(A, B), q = W(A, B + 10), ang = Math.atan2(q[1] - p[1], q[0] - p[0]);
+    return { p, ang, post: [p[0] + Math.cos(ang) * BARRACKS_YARD.post, p[1] + Math.sin(ang) * BARRACKS_YARD.post] }; });
+  const D = dummies[0], prev = c && c.figs[0];
+  const f = { i: 0, dummies, at: 0, dummy: D.p, ang: D.ang, post: D.post, spot: D.post, x: prev ? prev.x : D.post[0], z: prev ? prev.z : D.post[1], hd: prev ? prev.hd : D.ang + Math.PI,
+    walk: 0, seed: (e.id % 7) * 0.13, n: 0, mode: 'thrust', left: 2, until: animTick, sway: 0, kind: 'attack', t: 0, since: animTick, dieAt: null, out: false };
+  yardCrews.set(e.id, c = { e, team: e.team, age, figs: [f], fellAt: null }); return c;
+}
+function yardFoeNear(c, x, z, r){
+  let foe = null, fd = r;
+  for (const u of entities) {
+    if (u.type !== 'unit' || u.hp <= 0 || u.garrisonedIn || u.team === GAIA_TEAM || sameSide(u.team, c.team) || (u.utype === 'dragon' && dragonAloft(u))) continue;
+    const ux = u.x + 0.5, uz = u.y + 0.5, d = Math.hypot(ux - x, uz - z); if (d < fd) { fd = d; foe = [ux, uz]; } }
+  return foe;
+}
+function yardCrewsStep(){
+  // (on the drawn clock: the animation's, plus the share of the next tick already elapsed — as units are drawn between
+  // ticks, render.js withDrawPositions — so he moves every frame, not 20 times a second)
+  const frac = typeof accumulator !== 'undefined' && typeof timeStep !== 'undefined' ? Math.max(0, Math.min(1, accumulator / timeStep)) : 0;
+  const clk = animTick + frac * 30 / TPS;
+  const dt = yardCrewsAt < 0 ? 0 : Math.max(0, Math.min(10, clk - yardCrewsAt)); if (dt === 0 && yardCrewsAt >= 0) return; yardCrewsAt = clk;
+  const sec = dt / 30;
+  for (const [id, c] of yardCrews) {
+    const e = c.e, alive = e.hp > 0 && entitiesById.get(id) === e, f = c.figs[0];
+    if (!alive && c.fellAt == null) { if (e.hp > 0) { yardCrews.delete(id); continue; } c.fellAt = clk; f.dieAt = clk; }   // (gone unkilled — a new match: no fall)
+    if (f.dieAt != null) { f.kind = 'die'; f.t = (clk - f.dieAt) / 30 * 1000; f.out = clk - f.dieAt > SPEAR_LIE; if (f.out) yardCrews.delete(id); continue; }
+    const g = e.guard, H = k => yardHash(e.id * 7, f.n * 5 + k);
+    // (the sim's guard drawn between its last two ticks' spots, as a unit is)
+    if (g) { if (!f.gT || f.gT[2] !== tick) f.gT = [f.gT && f.gT[2] !== tick ? f.gT[3] : g.x, f.gT && f.gT[2] !== tick ? f.gT[4] : g.y, tick, g.x, g.y]; }
+    const gp = g ? [f.gT[0] + (g.x - f.gT[0]) * frac + 0.5, f.gT[1] + (g.y - f.gT[1]) * frac + 0.5] : null, engaged = g && (g.tgt != null || Math.hypot(gp[0] - f.dummies[0].post[0], gp[1] - f.dummies[0].post[1]) > 0.05);   // (off the sim's own post — the first dummy's — not this drill's)
+    let want, face, stance = null, speed = 0.8;
+    if (engaged) {
+      // the sim's guard: where he is (caught up at a run if the drill had him elsewhere), facing his foe, on his reload
+      const t = g.tgt != null ? entitiesById.get(g.tgt) : null;
+      want = gp; speed = 2.5; stance = t ? 'fight' : 'back';
+      if (f.onGuard || Math.hypot(gp[0] - f.x, gp[1] - f.z) < 0.08) { f.onGuard = true; f.walk += Math.hypot(gp[0] - f.x, gp[1] - f.z); f.moving = Math.hypot(gp[0] - f.x, gp[1] - f.z) > 1e-4; f.x = gp[0]; f.z = gp[1]; want = null; }   // (caught up: on him, not chasing him)
+      face = t ? Math.atan2(t.y + 0.5 - f.z, t.x + 0.5 - f.x) : Math.atan2(gp[1] - f.z, gp[0] - f.x);
+      f.mode = 'rest'; f.until = clk + 30; f.at = 0; f.spot = f.post = f.dummies[0].post; f.dummy = f.dummies[0].p; f.ang = f.dummies[0].ang;
+    } else {
+      f.onGuard = false; want = f.spot; face = Math.atan2(f.dummy[1] - f.z, f.dummy[0] - f.x);
+      const foe = yardFoeNear(c, f.post[0], f.post[1], SPEAR_ALERT);
+      if (foe) {
+        // on guard: a step toward it, pacing side to side, facing it
+        if (clk >= f.until || f.mode !== 'guard') { f.mode = 'guard'; f.n++; f.sway = (H(1) < 0.5 ? -1 : 1) * (0.25 + H(7) * 0.2); f.until = clk + 35 + H(2) * 55; }   // (a pace to one side or the other: a real step)
+        const dx = foe[0] - f.post[0], dz = foe[1] - f.post[1], d = Math.hypot(dx, dz) || 1;
+        const w = [f.post[0] + dx / d * 0.3 - dz / d * f.sway, f.post[1] + dz / d * 0.3 + dx / d * f.sway], k = barracksYardClamp(e, w[0] - 0.5, w[1] - 0.5);
+        want = [k.x + 0.5, k.y + 0.5]; face = Math.atan2(foe[1] - f.z, foe[0] - f.x); stance = 'guard';
+      } else {
+        // the drill: a bout of thrusts, a rest, sometimes round to another side of the dummy or over to the other
+        if (f.mode === 'guard') { f.mode = 'rest'; f.until = clk + 30; }
+        if (f.mode !== 'move' && f.mode !== 'thrust' && clk >= f.until) { f.n++;
+          if (f.dummies.length > 1 && H(6) < 0.3) { const D = f.dummies[f.at = (f.at + 1) % f.dummies.length]; f.dummy = D.p; f.ang = D.ang; f.post = f.spot = D.post; f.mode = 'move'; }
+          else if (H(2) < 0.35) { const a = f.ang + (H(3) - 0.5) * 1.4; f.spot = [f.dummy[0] + Math.cos(a) * BARRACKS_YARD.post, f.dummy[1] + Math.sin(a) * BARRACKS_YARD.post]; f.mode = 'move'; }
+          else { f.mode = 'thrust'; f.left = 1 + Math.floor(H(4) * 3); } }
+        want = f.spot;
+      }
+    }
+    // set off only for a real step (0.3 tile; engaged: any), then all the way — no shuffle of a few ticks
+    const mx = want ? want[0] - f.x : 0, mz = want ? want[1] - f.z : 0, md = Math.hypot(mx, mz), stepT = speed * sec;
+    const moving = want ? (f.moving = md > (f.moving ? 0.02 : engaged ? 0.02 : 0.3)) : f.moving;
+    if (want && moving && !(f.ready > 0) && !f.inAtk) { const k = Math.min(1, stepT / md); f.x += mx * k;   // (the spear raised first)
+      f.z += mz * k; f.walk += Math.min(stepT, md); if (!stance || stance === 'back') face = Math.atan2(mz, mx); }
+    else if (f.mode === 'move' && md <= 0.3) { f.mode = 'thrust'; f.left = 1 + Math.floor(H(5) * 3); }
+    f.hd += ((((face - f.hd + Math.PI) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI) - Math.PI) * Math.min(1, sec * 8);   // (turned, not snapped)
+    // The thrust on its own clock (f.atkT): begun from the guard — the spear levelled first ('ready', SPEAR_READY ticks)
+    // — and always played to its end, the bout over, the foe gone or out of reach: never cut off mid-thrust. Fighting,
+    // it keeps a spearman's pace, eased (±30%) toward the sim's reload so the blow lands with the hit.
+    const fight = stance === 'fight' && g.cd > 0, wantAtk = !moving && (fight || (!stance && f.mode === 'thrust'));
+    if (f.inAtk) {
+      let rate = SPEAR_THRUST;
+      if (fight) { const simT = ((1 - g.cd / UNITS.spearman.rof + (MIL_IMPACT.spearman || 0)) % 1 + 1) % 1, dp = ((simT - f.atkT + 1.5) % 1) - 0.5; rate *= 1 + Math.max(-0.3, Math.min(0.3, dp * 2)); }
+      f.atkT += rate * dt;
+      if (f.atkT >= 1) { f.atkT = 0;   // a thrust done: another, or the guard
+        if (!fight && f.mode === 'thrust' && --f.left <= 0) { f.mode = 'rest'; f.until = clk + 30 + H(1) * 70; }
+        if (!(fight || (!stance && f.mode === 'thrust'))) f.inAtk = false; }
+    } else {
+      f.ready = Math.max(0, Math.min(1, (f.ready || 0) + (wantAtk ? 1 : -1) * dt / SPEAR_READY));
+      if (wantAtk && f.ready >= 1) { f.inAtk = true; f.atkT = 0; }
+    }
+    const kind = f.inAtk ? 'attack' : f.ready > 0 ? 'ready' : moving ? 'walk' : 'idle';
+    if (kind !== f.kind) { f.kind = kind; f.since = clk; f.walk = 0; }   // (each walk from a neutral stride)
+    f.t = kind === 'attack' ? f.atkT : kind === 'ready' ? f.ready : kind === 'walk' ? (f.walk / WALK_TILES.walk) % 1
+      : ((clk * 0.004 + f.seed) % 1 + 1) % 1;
+  }
 }
 // The female villager's dress [radius, art y] from the hem up (pov3d's DRESS_SHAPES.tunic)
 const VIL_DRESS = [[0, -0.4], [4.2, -0.45], [4.95, -0.65], [5.3, -1.1], [5.1, -2.8], [4.8, -6], [4, -9.2], [2.3, -11.1], [1.4, -12], [0, -12.2]];
@@ -2369,7 +2475,7 @@ function villagerWorkTarget(e, kind){
 // all, at WALK_IN), else it rides its sim spot. Viewer-only state on S. Returns { act, hd } or null (its own dir).
 const WALK_IN = 0.9;   // tiles per game-second a villager steps to its work spot at (a walk)
 function villagerWorkSpot(e, act, S){
-  const now = performance.now(), dt = S.wt ? Math.min(0.1, (now - S.wt) / 1000) : 0; if (!window._maskDraw) S.wt = now;
+  const dt = window._maskDraw ? 0 : simDt(S, 'wt');   // (game seconds: the walk-in keeps the sim's pace)
   const W = villagerWorkReach()[act.kind], T = W && villagerWorkTarget(e, act.kind), mv = isDrawnMoving(e);
   let tx = e.x, ty = e.y, hd = null;
   const prx = S.prx ?? e.x, pry = S.pry ?? e.y; if (!window._maskDraw) { S.prx = e.x; S.pry = e.y; } // (its true spot last frame)
@@ -2377,14 +2483,14 @@ function villagerWorkSpot(e, act, S){
     if ((px - e.x) ** 2 + (py - e.y) ** 2 < 1.6 * 1.6) { tx = px; ty = py; }
     if (!mv || !e.path.length) hd = ph; } // (a step into its place, path-less — a press — is a sidestep: it keeps facing its work)
   if (S.wx == null || (S.wx - tx) ** 2 + (S.wy - ty) ** 2 > 4) { S.wx = tx; S.wy = ty; return hd == null ? null : { act, hd }; }
-  if (mv && !T) { // leaving a work spot on the move: the step-in offset walks off (game-speed scaled), never pops — the
+  if (mv && !T) { // leaving a work spot on the move: the step-in offset walks off (on the sim clock), never pops — the
     // offset from where it stood last frame, so its own walk isn't counted as offset (else it lagged and snapped)
-    const ox = S.wx - prx, oy = S.wy - pry, od = Math.hypot(ox, oy), k = od > 0.01 ? Math.max(0, od - WALK_IN * GAME_SPEED * dt) / od : 0;
+    const ox = S.wx - prx, oy = S.wy - pry, od = Math.hypot(ox, oy), k = od > 0.01 ? Math.max(0, od - WALK_IN * dt) / od : 0;
     if (!window._maskDraw) { S.wx = tx + ox * k; S.wy = ty + oy * k; } return hd == null ? null : { act, hd }; }
   if (window._maskDraw) return hd == null ? null : { act, hd };
   const dx = tx - S.wx, dy = ty - S.wy, d = Math.hypot(dx, dy);
   if (!mv && d > 0.03) { // walking into its work spot (or back out of it): a walk, a load in hand stays in hand
-    const step = Math.min(d, WALK_IN * GAME_SPEED * dt), wk = act.opt && act.opt.load ? 'carry' : 'walk';
+    const step = Math.min(d, WALK_IN * dt), wk = act.opt && act.opt.load ? 'carry' : 'walk';
     S.wx += dx / d * step; S.wy += dy / d * step; S.inStride = (S.inStride || 0) + step;
     return { act: { kind: wk, t: ((S.inStride / WALK_TILES[wk]) % 1 + 1) % 1, opt: act.opt }, hd: Math.atan2(dy, dx) }; }
   const f = Math.min(1, dt * 10); S.wx += dx * f; S.wy += dy * f;
@@ -2397,7 +2503,8 @@ function drawPerson2D(e){
   // heels (fall, as the 3D's)
   // a soldier (soldierAction, SOLDIER_POSE) or a villager (villagerAction, VIL2D_POSE): one body, its gear by unit
   const soldier = e.utype !== 'villager', eq = soldier ? { ...soldierGear(e), pitch: ARROW_PITCH_2D } : null, dying = e.__deathAge != null;
-  let act = dying ? { kind: 'die', t: 0, opt: {} } : soldier ? soldierAction(e, S.stride, animTick) : villagerAction(e, S.stride, animTick);
+  // (__act: a figure that isn't a unit — a barracks' yard guard — says what it does outright)
+  let act = dying ? { kind: 'die', t: 0, opt: {} } : e.__act ? e.__act : soldier ? soldierAction(e, S.stride, animTick) : villagerAction(e, S.stride, animTick);
   // a villager at work (pov3d's): turned to what it works on and stepped in so its tool meets it (villagerWorkReach) —
   // walking there, and back out after, rather than popping; drawn there (S.wx/S.wy, its drawn spot), facing it
   let hd = (e.dir || 0) * Math.PI / 4;
@@ -2596,7 +2703,9 @@ function drawPerson2D(e){
   // dying: the weapon (and shield) drop beside the body
   if (soldier && dying) soldierDrops2D(e, eq, e.__deathAge, { tube, add, blob, P, faces, tc, nearer });
   if (soldier && !dying) { wK = soldierWeapon2D(e.utype, o, eq, mG);
-    toolFront = nearer(wK.tip) || nearer(mG(...wK.hand)); grips.push(...wK.grips);
+    // (in front of the body or behind it by the fists that hold it: a spear held before a chest turned away is behind that
+    // back, however far its shaft reaches toward us)
+    toolFront = nearer(mG(...wK.hand)); grips.push(...wK.grips);
     // a rider's sword in a fist out past the horse's far flank — by its side, not how far forward it reaches: behind the whole horse
     const hdD = (q => depth(q[0], q[2]))(mH(0, -14, 0)), tq = wK.tip;
     if (horse && (q => depth(0, q[2]))(mG(...wK.hand)) < -3) wL = FAR_SIDE;
@@ -2610,6 +2719,9 @@ function drawPerson2D(e){
     shieldFace = faces(q1.map((v, i) => v - q0[i])) > 0;
     shieldL = nearer(q0) ? (shieldFace ? NEAR_ARM + 5 : NEAR_ARM + 1) : (shieldFace ? BODY - 0.5 : FAR_ARM - 0.5); }
   // arms: shoulder → elbow (two-bone, bent back and out; across the body it wraps forward) → hand, a puffed sleeve
+  // (each forearm's depth and layer [left, right]: the weapon reads them — an arrow along the bow arm. viewDepth: toward
+  // the eye looking down 30° — height counts: an arm held over a shaft hides it, as in the round)
+  const foreArms = [], viewDepth = q => depth(q[0], q[2]) / Math.SQRT2 * 0.866 - q[1] * 0.5;
   for (const s of [-1, 1]) { const shA = [0, -8, s * (dress ? 3.4 : 3.9)], hand = Uinv((o.hands && o.hands[s > 0 ? 1 : 0]) || [1, -2.4, s * 5.6]);
     if (dress && hand[0] < 3.5 && hand[1] > -9 && s * hand[2] > 0) hand[2] = s * Math.max(s * hand[2], 6.7);
     const D = hand.map((v, i) => v - shA[i]), d = Math.hypot(...D) || 1e-6, n = D.map(v => v / d);
@@ -2618,14 +2730,18 @@ function drawPerson2D(e){
     const E = o.elbows && o.elbows[s > 0 ? 1 : 0] ? Uinv(o.elbows[s > 0 ? 1 : 0]) : shA.map((v, i) => v + n[i] * a + q[i] / qL * h), arm = quadPts(shA, E.map((v, i) => 2 * v - (shA[i] + hand[i]) / 2), hand, 8);
     const sq = mU(...shA), hq = mU(...hand), gripFront = toolFront && grips.includes(s > 0 ? 1 : 0);
     const farGrip = wL === FAR_SIDE && wK.grips.includes(s > 0 ? 1 : 0);   // (a sword behind the horse takes its whole arm along: the torso covers the shoulder)
-    const upperL = farGrip ? FAR_SIDE : depth(sq[0], sq[2]) >= bodyD - 0.5 ? NEAR_ARM : FAR_ARM;
-    // (a hand swung back behind the body — further than its middle, and over its outline on screen — goes behind it)
-    const handBehind = !nearer(hq) && overBody(P(...hq));
+    // (the upper arm in front by its shoulder — unless its elbow reaches away behind the body: an arm held out before a
+    // chest turned from us goes behind the back)
+    const eq = mU(...E), upperL = farGrip ? FAR_SIDE : depth(sq[0], sq[2]) >= bodyD - 0.5 && depth(eq[0], eq[2]) >= bodyD - 1.5 ? NEAR_ARM : FAR_ARM;
+    // (a hand behind the body — further than its middle — goes behind it: over its outline the body hides it, past the
+    // outline it shows all the same; a forearm from a near shoulder to a hand that far crosses behind the back)
+    const handBehind = !nearer(hq) && (overBody(P(...hq)) || depth(hq[0], hq[2]) < bodyD - 0.5);
     const foreL = (upperL === NEAR_ARM || gripFront) && !handBehind ? (hand[1] < -9 && nearer(hq) ? RAISED_ARM : NEAR_ARM) : FAR_ARM;
     tube(C.skin, arm.slice(0, 5).map(q => mU(...q)), 1.05, 'arm').d = upperL;           // shoulder → elbow
     tube(tc, arm.slice(0, 3).map(q => mU(...q)), 1.45, 'arm').d = upperL + 0.001;      // the puffed sleeve: the arm's first stretch (as the 3D's 0.22)
     const shArm = shieldL != null && s === shieldArm, foreD = shArm ? shieldL + (shieldFace ? -0.01 : 0.01) : farGrip ? FAR_SIDE + 0.001 : foreL;   // (the shield arm: inside the shield)
     tube(C.skin, arm.slice(4).map(q => mU(...q)), 1.05, 'arm').d = foreD;               // elbow → wrist
+    { const eW = mU(...E); foreArms[s > 0 ? 1 : 0] = { depth: (viewDepth(eW) + viewDepth(hq)) / 2, d: foreD }; }
     // a fist over the handle it grips — but under the tool's head where that head covers it on screen, nearer us (a
     // blow coming down at us hides the fists behind it)
     const hp = P(...hq), th = toolHead && P(...toolHead.q), hidden = gripFront && th && Math.hypot(hp[0] - th[0], hp[1] - th[1]) < toolHead.r && depth(toolHead.q[0], toolHead.q[2]) > depth(hq[0], hq[2]) + 0.5;
@@ -2635,7 +2751,7 @@ function drawPerson2D(e){
   // the tool (pov3d's tool()/knife(), in the character's frame): its handle along dir from the hands, the head on top, the
   // blade side toward edge; in front of the body or behind it by where its head is
   if (toolK) TOOLS2D[tool].draw({ ...toolK, d: toolFront ? FRONT_TOOL : BACK_TOOL });
-  if (wK) wK.draw({ tube, add, blob, P, faces, quadPts, mG, tc, eq, d: wL != null ? wL : toolFront ? FRONT_TOOL : BACK_TOOL, nearer, layers: { BACK_TOOL, BODY, NEAR_ARM, FRONT_TOOL } });
+  if (wK) wK.draw({ tube, add, blob, P, faces, quadPts, mG, tc, eq, d: wL != null ? wL : toolFront ? FRONT_TOOL : BACK_TOOL, nearer, depth: q => depth(q[0], q[2]), viewDepth, foreArms, layers: { BACK_TOOL, BODY, NEAR_ARM, FRONT_TOOL } });
   if (shield) drawShield2D({ add, blob, P, faces, mG, tc, shieldL }, shield, eq.shield);
   if (sawK) { const L = toolFront ? FRONT_TOOL : BACK_TOOL;
     tube(VIL_TOOL_COL.handle, quadPts([4, -4.5], [4.6, -11], [11.5, -11], 6).concat(quadPts([11.5, -11], [18.4, -11], [19, -4.5], 6).slice(1)).map(([x, y]) => sawK(x, y)), 0.8, 'tool').d = L;  // the bowed frame
@@ -2738,14 +2854,22 @@ function soldierWeapon2D(ut, o, eq, mG){
   const L = 10.6, bend = 2.2 + 1.8 * b.draw, tips = [1, -1].map(s => G.map((v, i) => v + back[i] * bend + s * L * up[i]));
   const mid = [(tips[0][0] + tips[1][0]) / 2, (tips[0][1] + tips[1][1]) / 2, (tips[0][2] + tips[1][2]) / 2], f = Math.min(1, Math.max(0, b.draw) / 0.15), Pq = mid.map((v, i) => v + (pull[i] - v) * f);
   return { hand: G, tip: G, grips: [0], draw: k => {
+    // (limbs and string by their depth: drawn toward us, the bow is nearer than the string at the cheek — its wood over it)
+    const bowNear = !!k.depth && k.depth(mG(...G)) > k.depth(mG(...Pq)), dL = k.d + (bowNear ? 0.0015 : 0), dS = k.d + (bowNear ? 0.0005 : 0.001);
     for (const tp of tips) { const c = [(G[0] + tp[0]) / 2 - back[0] * 1.2, (G[1] + tp[1]) / 2, (G[2] + tp[2]) / 2 - back[2] * 1.2];
-      k.tube('#b3874a', quadPts(G, c, tp, 5).map(q => mG(...q)), 0.75, 'tool').d = k.d; }                                   // the two limbs
-    for (const tp of tips) k.tube('#e8e8e8', [mG(...tp), mG(...Pq)], 0.22, 'tool').d = k.d + 0.001;                           // the string
+      const fa = k.foreArms && k.foreArms[0], under = fa && k.viewDepth && k.viewDepth(mG(...c)) < fa.depth;   // (the bow arm nearer: over the limb; its fist over the grip regardless)
+      k.tube('#b3874a', quadPts(G, c, tp, 5).map(q => mG(...q)), 0.75, 'tool').d = under ? fa.d - 0.03 : dL; }           // the two limbs
+    // the string, each half: under the bow arm where that arm is nearer the eye (drawn across it), else with the bow
+    for (const tp of tips) { const fa = k.foreArms && k.foreArms[0], m = tp.map((v, i) => (v + Pq[i]) / 2), under = fa && k.viewDepth && k.viewDepth(mG(...m)) < fa.depth;
+      k.tube('#e8e8e8', [mG(...tp), mG(...Pq)], 0.22, 'tool').d = under ? fa.d - 0.02 : dS; }
     const nock = b.arrow ? Pq : b.fetched ? pull : null;
     if (nock) { const d = [G[0] - nock[0], G[1] - nock[1], G[2] - nock[2]], dl = Math.hypot(...d) || 1, at = u => nock.map((v, i) => v + d[i] / dl * u);
-      k.tube(ARROW_SHAFT, [mG(...at(0)), mG(...at(15))], 0.35, 'tool').d = k.d + 0.002;                                        // the shaft
-      k.tube('#dde3ea', [mG(...at(14.2)), mG(...at(16.4))], [0.9, 0.1], 'tool').d = k.d + 0.003;                            // the head
-      if (eq.feather) k.tube(lightOfHex(k.tc), [mG(...at(0.4)), mG(...at(3.4))], [1, 0.3], 'tool').d = k.d + 0.0025; }  // Fletching's vanes
+      // (on the bow: over it — unless the bow arm lies nearer than the shaft (drawn turned from us), which then hides it
+      // but for its head past the fist)
+      const fa = k.foreArms && k.foreArms[0], under = fa && k.viewDepth(mG(...at(7))) < fa.depth - 0.3, ad = under ? fa.d - 0.01 : k.d + 0.002;
+      k.tube(ARROW_SHAFT, [mG(...at(0)), mG(...at(15))], 0.35, 'tool').d = ad;                                                 // the shaft
+      k.tube('#dde3ea', [mG(...at(14.2)), mG(...at(16.4))], [0.9, 0.1], 'tool').d = under ? k.d + 0.003 : ad + 0.001;        // the head
+      if (eq.feather) k.tube(lightOfHex(k.tc), [mG(...at(0.4)), mG(...at(3.4))], [1, 0.3], 'tool').d = ad + 0.0005; }  // Fletching's vanes
     if (eq.quiver) { const c = [-4.2, -9, 1.5], ax = [0.247, -0.91, 0.332], q = u => mG(...c.map((v, i) => v + ax[i] * u)), qd = k.nearer(mG(...c)) ? k.layers.NEAR_ARM + 1 : k.layers.BACK_TOOL - 0.5;   // (facing away it's on top of his back and shoulder, under the head)
       k.tube('#7a5230', [q(-4), q(4)], 1.5, 'tool').d = qd;                                                                   // the quiver on his back, fletchings showing
       for (const z of [-0.8, 0.8]) k.tube(eq.feather ? lightOfHex(k.tc) : ARROW_SHAFT, [mG(...c.map((v, i) => v + ax[i] * 3.6 + (i === 2 ? z : 0))), mG(...c.map((v, i) => v + ax[i] * 5.8 + (i === 2 ? z : 0)))], 0.5, 'tool').d = qd + 0.001; } } };
@@ -3022,7 +3146,7 @@ function drawBearBody(e){
   const target = (e.dir !== undefined ? e.dir : 1) * Math.PI / 4;
   if (e.__deathAge != null) { a.hd = target; a.P = bearDeathPose(e.__deathAge); }   // (dead: lying the way it faced as it died)
   else if (!window._maskDraw || !a.P) {
-    const now = performance.now(), dt = a.last ? Math.min(0.1, (now - a.last) / 1000) : 1 / 60; a.last = now;
+    const now = artNow(), dt = a.last ? Math.min(0.25, Math.max(0, now - a.last) / 1000) : 1 / 60; a.last = now;
     const [mx, my] = walkedSince(a, e), moved = Math.hypot(mx, my);
     // walking, it faces its smoothed course (the tile path zigzags in 8 directions: facing each step swung it side to
     // side); standing, its facing (toward its prey) — turning at a heavy animal's pace
@@ -3237,8 +3361,9 @@ function dragonAnim(e, a, dt){
   const spd = dt > 1e-4 ? (a.moved || 0) / dt : 0, v0 = D.vel ?? spd; D.vel = v0 + (spd - v0) * Math.min(1, dt * 5);
   const acc = spring('acc', dt > 1e-4 ? Math.max(-3, Math.min(3, (D.vel - v0) / dt)) : 0, 60, 1) * awake;
   // the breath: it lunges into the blast and is shoved back by it (on a spring: it overshoots and rocks to rest);
-  // as the blast lets go it braces — haunches down, tail whipped up
-  if (D.lastBlast !== undefined && blast < D.lastBlast) { kick('sink', -1.3); kick('pitch', -0.55); kick('tailZ1', 1.3); kick('tailZ2', 1.8); kick('lunge', 0.9); }
+  // as the blast lets go it braces — haunches down, tail whipped up (on the ground: aloft it has nothing to brace on, and
+  // the kick pitched it tail-down in flight)
+  if (D.lastBlast !== undefined && blast < D.lastBlast && fly < 0.5) { kick('sink', -1.3); kick('pitch', -0.55); kick('tailZ1', 1.3); kick('tailZ2', 1.8); kick('lunge', 0.9); }
   D.lastBlast = blast;
   const lunge = spring('lunge', 0.13 * bl - 0.05 * inhale, 45, 0.3);
   // body: sink and bounce, roll with the steps and an idle weight shift, pitch about the hind feet (rear up / lurch)
@@ -3413,7 +3538,7 @@ function drawDragonBody(e){
   let a = dragon2D.get(e.id);
   if (!a) dragon2D.set(e.id, a = { phase: 0, gait: 0, px: e.x, py: e.y, last: 0 });
   if (!window._maskDraw || !a.P) {
-    const now = performance.now(), dt = a.last ? Math.min(0.1, (now - a.last) / 1000) : 1 / 60; a.last = now;
+    const now = artNow(), dt = a.last ? Math.min(0.25, Math.max(0, now - a.last) / 1000) : 1 / 60; a.last = now;
     const moved = Math.hypot(...walkedSince(a, e)); a.moved = moved; a.dt = dt;
     dragonGaitStep(e, a, moved, dt, DRAGON_STRIDE);
     a.P = e.__deathAge != null ? dragonDeathPose(e.__deathAge) : dragonAnim(e, a, dt);

@@ -1,0 +1,37 @@
+<!doctype html><meta charset="utf-8"><title>music render</title>
+<!-- The game's music on its own (js/audio.js, no game): what it reads of a match stubbed, rendered offline — music.js. -->
+<script>
+  var gameStarted = true, gamePaused = false, gameOver = false, netRole = null, myTeam = 0, teamAge = [0], tick = 0;
+  var entities = [], entitiesById = new Map(), fog = [], GAIA_TEAM = 99, projectiles = [];
+  // (core.js's cosmetic randomness, seeded: a render comes out the same every time)
+  var _cr = 12345; function cosmeticRandom(){ _cr = (_cr * 1664525 + 1013904223) >>> 0; return _cr / 4294967296; }
+  function randInt(a, b){ return a + Math.floor(cosmeticRandom() * (b - a + 1)); }
+</script>
+<script src="../../js/audio.js"></script>
+<script>
+// Render `mood` (peace0..2 / war / danger / dragon) offline: `phrases` phrases from the top (a peacetime tune: once
+// through, its own length; no rests), then `tail` s for the reverb — → a 16-bit stereo WAV (peak -1 dB), base64.
+window.renderMusic = async (mood, phrases, tail = 3, rate = 48000) => {
+  detectMusicMood = () => mood.startsWith('peace') ? 'peace' : mood; teamAge[0] = mood.startsWith('peace') ? +mood.slice(5) : 0;
+  const tune = AGE_TUNES[teamAge[0]], n = phrases || (mood.startsWith('peace') ? tune.order.length * tune.leads.length : 8);
+  // the length first (each phrase books the next at its own duration), on a throwaway context
+  // (an offline context is 'suspended' till it renders, and the music skips booking on a suspended one — the game's
+  // wait for a first click: it's shown one that's running)
+  const running = ctx => new Proxy(ctx, { get: (t, k) => k === 'state' ? 'running' : typeof t[k] === 'function' ? t[k].bind(t) : t[k] });
+  const book = ctx => { audioCtx = running(ctx); masterOut = null; _musicIn = null; _drone = null; _buses = []; ambientSeq = 0; _orderPos = 0; _restLeft = 0; _playedKey = '';
+    let t = 0.05; for (let i = 0; i < n; i++) { _restLeft = 0; t += playAmbientChord(t); }
+    droneTo(t, 0, 0); return t; };   // (the drone eases out after the last phrase — stopDrone ramps from 'now', 0 offline)
+  const len = book(new OfflineAudioContext(2, rate, rate)) + tail;
+  const ctx = new OfflineAudioContext(2, Math.ceil(len * rate), rate); book(ctx);
+  const buf = await ctx.startRendering(), L = buf.getChannelData(0), R = buf.getChannelData(1), N = L.length;
+  // (peak-normalised to -1 dB: in the game it's mixed low under the effects — a file to hand on wants its level)
+  let pk = 1e-9; for (const ch of [L, R]) for (let i = 0; i < N; i++) pk = Math.max(pk, Math.abs(ch[i]));
+  const k = Math.pow(10, -1 / 20) / pk; for (const ch of [L, R]) for (let i = 0; i < N; i++) ch[i] *= k;
+  const dv = new DataView(new ArrayBuffer(44 + N * 4)), s = (o, t) => [...t].forEach((c, i) => dv.setUint8(o + i, c.charCodeAt(0)));
+  s(0, 'RIFF'); dv.setUint32(4, 36 + N * 4, true); s(8, 'WAVEfmt '); dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 2, true);
+  dv.setUint32(24, rate, true); dv.setUint32(28, rate * 4, true); dv.setUint16(32, 4, true); dv.setUint16(34, 16, true); s(36, 'data'); dv.setUint32(40, N * 4, true);
+  for (let i = 0; i < N; i++) for (const [c, ch] of [[0, L], [1, R]]) dv.setInt16(44 + i * 4 + c * 2, Math.max(-1, Math.min(1, ch[i])) * 32767, true);
+  const u = new Uint8Array(dv.buffer); let bin = ''; for (let i = 0; i < u.length; i += 0x8000) bin += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000));
+  return { b64: btoa(bin), secs: len };
+};
+</script>

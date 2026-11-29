@@ -627,7 +627,9 @@ gl_Position = projectionMatrix * mvPosition;`;
     const b = BLDGS[e.btype], w = e.w || b.w, h = e.h || b.h, arms = [], gate = isGateBtype(e.btype);
     const like = (x, y) => { const n = at(x, y); return !!n && n.team === e.team && isWallLike(n); };
     arms.turned = false; arms.gatePost = false; arms.dg = 0;   // (diagonal walls: off — WALL_DIAGONALS)
-    arms.bare = !gate && wallPostless(e, like);
+    arms.bare = !gate && wallPostless(e, like, (dx, dy) => wallStopBare(like, at, e.x, e.y, dx, dy));
+    // a run's last piece stopping against something: its post out at the face (wallStopShift), no stretch past it
+    const sh = gate ? null : wallStopShift(like, at, e.x, e.y, pillarHalf(e)); arms.post = sh ? [sh.dx * sh.o, sh.dy * sh.o] : null;
     if (gate) {
       for (let fy = e.y; fy < e.y + h; fy++) for (let fx = e.x; fx < e.x + w; fx++) for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
         const n = at(fx + dx, fy + dy);
@@ -640,19 +642,22 @@ gl_Position = projectionMatrix * mvPosition;`;
     }
     const pw2 = pillarHalf(e), LAP = 0.02;
     // toward (dx, dy): how far the piece reaches (0: no neighbour), and whether it laps into a neighbour's stretch
-    const reach = (dx, dy) => { const n = at(e.x + dx, e.y + dy); if (!n || n.id === e.id || n.team !== e.team || !isWallLike(n)) return [0, 0];
+    const reach = (dx, dy) => { const n = at(e.x + dx, e.y + dy); if (sh && dx === sh.dx && dy === sh.dy) return [0, 0];
+      const st = wallStop(like, at, e.x, e.y, dx, dy); if (st >= 0) return [0.5 + st + LAP, 1];   // (on to the face it stops against)
+      if (!n || n.id === e.id || n.team !== e.team || !isWallLike(n)) return [0, 0];
       if (isWallBtype(n.btype)) return e.complete && n.complete ? [0.5 + LAP, 1] : [0.5, 0];   // (a piece going up: flush, its end face kept)
       if (isGateBtype(n.btype)) { const len = Math.max(n.w || 1, n.h || 1), i = (n.w || 1) >= (n.h || 1) ? e.x + dx - n.x : e.y + dy - n.y; if (i !== 0 && i !== len - 1) return [0.5, 0]; }
       return [1 - pillarHalf(n), 0]; };
     for (const [axis, dx, dy] of [[0, 1, 0], [1, 0, 1]]) {
       const [rb, lb] = reach(-dx, -dy), [rf, lf] = reach(dx, dy);
       if (arms.bare) { if (rb && rf) arms.push(e.x + 0.5, e.y + 0.5, axis, -rb, rf, lb, lf); continue; }
-      if (rb) arms.push(e.x + 0.5, e.y + 0.5, axis, -rb, -pw2, lb, 0);
-      if (rf) arms.push(e.x + 0.5, e.y + 0.5, axis, pw2, rf, 0, lf);
+      const p = arms.post ? arms.post[axis] : 0;   // (the post's centre along this axis)
+      if (rb) arms.push(e.x + 0.5, e.y + 0.5, axis, -rb, p - pw2, lb, 0);
+      if (rf) arms.push(e.x + 0.5, e.y + 0.5, axis, p + pw2, rf, 0, lf);
     }
     return arms;
   }
-  const wallKey = (e, arms) => (e.complete ? 1 : 0) + ':' + ageOf(e) + ':' + teamColor(e.team) + ':' + arms.join(',') + (arms.turned ? ':t' : '') + (arms.bare ? ':b' : '') + (arms.gatePost ? ':p' : '') + (arms.dg ? ':d' + arms.dg : '');
+  const wallKey = (e, arms) => (e.complete ? 1 : 0) + ':' + ageOf(e) + ':' + teamColor(e.team) + ':' + arms.join(',') + (arms.turned ? ':t' : '') + (arms.bare ? ':b' : '') + (arms.post ? ':o' + arms.post.join(',') : '') + (arms.gatePost ? ':p' : '') + (arms.dg ? ':d' + arms.dg : '');
   let noFaceMat = null;   // a box face that isn't drawn
   function wallModel(e, arms){
     const noFace = noFaceMat || (noFaceMat = new THREE.MeshBasicMaterial({ visible: false }));
@@ -673,7 +678,7 @@ gl_Position = projectionMatrix * mvPosition;`;
     }
     if (!gate) {
       for (let fy = e.y; fy < e.y + h && !arms.gatePost && !arms.bare; fy++) for (let fx = e.x; fx < e.x + w; fx++) {
-        const pH = 22 / HPX * k, cx = fx + 0.5, cz = fy + 0.5;
+        const pH = 22 / HPX * k, cx = fx + 0.5 + (arms.post ? arms.post[0] : 0), cz = fy + 0.5 + (arms.post ? arms.post[1] : 0);
         const post = boxAt(g, topped(body, tc), cx - pw / 2, cz - pw / 2, cx + pw / 2, cz + pw / 2, 0, pH, 'hull');
         // (stone, joined: the post's faces and the slabs' are one wall — its soft edges start above them, as the 2D)
         // (stone: no soft edge lines — the post and its walls are one piece of masonry; the bold outline and the light give its shape)
@@ -718,7 +723,6 @@ gl_Position = projectionMatrix * mvPosition;`;
   // Geometry made for one model (not the shared box/rod/pyramid) is freed with it.
   const own = geo => { geo.userData.own = true; return geo; };
   function dropSolid(rec){
-    if (rec.trainees) for (const t of rec.trainees) dropVillager(t);
     if (rec.roof) for (const t of rec.roof) dropVillager(t);
     if (rec.yard) for (const t of rec.yard) dropVillager(t);
     scene.remove(rec.obj);
@@ -1646,11 +1650,9 @@ gl_Position = projectionMatrix * mvPosition;`;
         }
       }
       // The yard's gear (dummies, target, rack, hay, the horse) and the flags arrive with the finished building.
-      if (e.complete) for (const [A, B] of a === 0 ? [[-12, 32], [12, 32]] : [[0, 30]]) { // straw dummy on a post: oval body, head, arm bar through the shoulders
+      if (e.complete) for (const [A, B] of barracksDummies(a)) { // straw dummy on a post: oval body, head, arm bar through the shoulders
         const p = BP(A, B), bodyY = 0.37, bodyH = 0.126, headY = bodyY + bodyH + 0.06;
         pole(g, WOOD.beam, [p.x, 0, p.z], [p.x, headY, p.z], 0.02);
-        { const q = BP(A, B + 10), dx = q.x - p.x, dz = q.z - p.z, L = Math.hypot(dx, dz) || 1; // a trainee a spear's reach out toward the fence, stabbing it
-          (g.userData.trainees = g.userData.trainees || []).push({ x: p.x + dx / L * 0.66, z: p.z + dz / L * 0.66, yaw: -Math.atan2(-dz, -dx), seed: (A + B) * 0.13 }); }
         pole(g, WOOD.beam, [p.x, bodyY + bodyH * 0.6, p.z - 0.17], [p.x, bodyY + bodyH * 0.6, p.z + 0.17], 0.02);
         ball(g, '#c8a878', p.x, bodyY, p.z, 0.09, 1.4);
         ball(g, '#e2c046', p.x, headY, p.z, 0.07);
@@ -1825,7 +1827,18 @@ gl_Position = projectionMatrix * mvPosition;`;
     const edges = [-Infinity, ...cuts, Infinity];
     return edges.slice(0, -1).map((lo, i) => { let poly = f.loop; if (lo > -Infinity) poly = clip(poly, lo, false); if (edges[i + 1] < Infinity) poly = clip(poly, edges[i + 1], true);
       const holes = (f.holes || []).filter(h => h.at[ax] > lo && h.at[ax] < edges[i + 1]);
-      return { ...f, loop: poly, holes, mat: mats[i] ?? f.mat }; }).filter(g => g.loop.length >= 3);
+      return { ...f, loop: unspike(poly), holes, mat: mats[i] ?? f.mat }; }).filter(g => g.loop.length >= 3);
+  }
+  // A clipped loop without its repeats and zero-width spikes (a cut along a merlon's edge left one running up it in
+  // the strip beside: its edge then read as shared — wallBody — and the merlon's inner face was never built). Straight
+  // runs keep their points (a corner strip's edge stays split where the walk meets it).
+  function unspike(poly){
+    let P = poly.slice(), changed = true;
+    while (changed && P.length >= 3) { changed = false;
+      for (let k = 0; k < P.length; k++) { const a = P[(k + P.length - 1) % P.length], p = P[k], c = P[(k + 1) % P.length];
+        const u = p.map((v, i) => v - a[i]), w = c.map((v, i) => v - p[i]), lu = Math.hypot(...u), lw = Math.hypot(...w);
+        if (lu < 1e-9 || (lw > 1e-9 && u.reduce((t, v, i) => t + v * w[i], 0) / (lu * lw) < -0.999999)) { P.splice(k, 1); changed = true; break; } } }
+    return P;
   }
   // A crenellated block's walls (one solid: no joint where a merlon meets its wall): each face rises into the merlons
   // standing flush on it. Built mW thick (solid's depth/top), their top is the walk and the merlons' crowns, sides and
@@ -1852,30 +1865,24 @@ gl_Position = projectionMatrix * mvPosition;`;
     return F;
   }
   // The Castle: render-buildings' CASTLE_PARTS as stone solids (the TC keep's masonry) — arrow slits in the towers,
-  // windows in the keep, the gate's opening; merlons at castleMerlonSpots; the keep's team spire and flag.
+  // windows in the keep; merlons at castleMerlonSpots; the keep's team spire and flag.
   MODELS.CASTLE = (g, e) => {
-    const x = e.x, z = e.y, tc = teamColor(e.team), col = '#ded5c2|stone', mW = CASTLE_MERLON, mH = 7 / HPX;
+    const x = e.x, z = e.y, tc = teamColor(e.team), col = ['#ded5c2|stone', '#e0d8c6'], mW = CASTLE_MERLON, mH = 7 / HPX;   // (the merlons and the walk plain, as the Castle TC's)
     for (const q of CASTLE_PARTS.flat()) {
       const box = [x + q.b[0], z + q.b[1], x + q.b[2], z + q.b[3]], y0 = q.y0 / HPX;
-      // (a curtain runs a little into the tower or gatehouse at each end: one piece with it, no seam where they meet)
+      // (a curtain runs a little into the tower at each end: one piece with it, no seam where they meet)
       if (q.kind === 'wall') { const k = q.edge[0] === 'u' ? 1 : 0; box[k] -= 0.05; box[k + 2] += 0.05; }
       if (q.kind === 'roof') { pyramid(piece(g), tc + '|shingles', ...box, y0, q.rise / HPX); continue; }
-      const y1 = q.y1 / HPX, cren = q.kind === 'wall' || q.kind === 'crown' || q.kind === 'gate';
+      const y1 = q.y1 / HPX, cren = q.kind === 'wall' || q.kind === 'crown';
       const f = cren ? crenelFaces(...box, y0, y1, castleMerlonSpots(q).map(([u, v]) => [x + u, z + v]), mW, mH) : boxFaces(...box, y0, y1);
       if (q.kind === 'shaft') for (const n of q.out) f[n].holes.push(hole(n, box, 0.5, 20 / HPX, 0.08, 10 / HPX));
       if (q.kind === 'keep') for (const n of FACES) f[n].holes.push(hole(n, box, 0.5, 36 / HPX, 0.16, 11 / HPX));
-      if (q.kind === 'gate') for (const n of ['z0', 'z1']) f[n].holes.push(hole(n, box, 0.5, 0, 0.42, 20 / HPX));   // (the passage: in from the field, out into the courtyard)
       if (!cren) { solid(g, col, Object.values(f), { depth: mW / 2 }); continue; }
-      solid(g, col, [...FACES.map(n => f[n]), f.bottom, ...(f.deck ? [f.deck] : [])], { depth: mW, top: 0 });   // (walls a merlon thick: their top the walk and the merlons)
+      solid(g, col, [...FACES.map(n => f[n]), f.bottom, ...(f.deck ? [f.deck] : [])], { depth: mW, top: 1 });   // (walls a merlon thick: their top the walk and the merlons)
     }
     const roof = CASTLE_PARTS.flat().find(q => q.kind === 'roof');
     if (e.complete) flag(g, x + 2, z + 2, (roof.y0 + roof.rise) / HPX, null, tc);
-    // the portcullis just inside the gate's mouth, an iron-bound grille that slides up into the stone (animateModels:
-    // render-units' castleYard lifts it); the yard's walkers (yardWalkers)
-    const pc = new THREE.Group(), ph = 20 / HPX, pz = z + 4 - 0.07, bar = 0.022;
-    for (let k = -1.5; k <= 1.5; k++) boxAt(pc, '#3a3129', x + 2 + k * 0.1 - bar / 2, pz - bar / 2, x + 2 + k * 0.1 + bar / 2, pz + bar / 2, 0, ph, false);
-    for (let k = 1; k <= 4; k++) boxAt(pc, '#3a3129', x + 2 - 0.2, pz - bar / 2, x + 2 + 0.2, pz + bar / 2, ph * k / 4.4 - bar / 2, ph * k / 4.4 + bar / 2, false);
-    pc.name = 'portcullis'; pc.userData.keepWhole = true; g.add(pc);
+    // the yard's walkers (yardWalkers)
     if (e.complete) g.userData.yard = Array.from({ length: BLDGS.CASTLE.garrisonCap }, () => ({ y: 0 }));
   };
 
@@ -2167,6 +2174,7 @@ gl_Position = projectionMatrix * mvPosition;`;
   }
   const bitCols = new Map(), bitCol = c => { let k = bitCols.get(c); if (!k) bitCols.set(c, k = new THREE.Color(c)); return k; };
   function chipBurst(x, y, z, ang){ // a few wood chips thrown back off the bark, falling and fading
+    if (!seenAt(x, z)) return;
     for (let i = 0; i < 5; i++) {
       const sp = 0.5 + Math.random() * 0.4, a2 = ang + Math.PI + (Math.random() - 0.5) * 1.6;
       chips.push({ p: new THREE.Vector3(x, y, z), s: new THREE.Vector3(0.02, 0.014, 0.026), col: bitCol(i % 2 ? '#d8b98a' : '#b88a52'), rx: 0, rz: 0, v: new THREE.Vector3(Math.cos(a2) * sp, 0.6 + Math.random() * 0.5, Math.sin(a2) * sp), age: 0 });
@@ -4138,13 +4146,12 @@ gl_Position = projectionMatrix * mvPosition;`;
   }
   const dropCorpse = r => { scene.remove(r.blood); r.blood.geometry.dispose(); r.blood.material.dispose(); dropSolid(r); if (r.skel) { disposeFaded(r.skel); dropSolid({ obj: r.skel }); } };
   function updateCorpses(used){
-    const now = performance.now();
     for (const c of corpses) {
       if (c.utype !== 'bear' && c.utype !== 'dragon' && c.utype !== 'villager' && !MIL3D.has(c.utype)) continue;
       const gx = Math.round(c.x), gy = Math.round(c.y), f = fog[gy] ? fog[gy][gx] : 0;
       if (f === 2) c.seen = true;                                                  // witnessed: it stays on the map in the fog (as 2D, render.js)
       if (!f || (f === 1 && !sameSide(c.team, myTeam) && !c.seen) || (c.x - camAt.x) ** 2 + (c.y - camAt.y) ** 2 > RANGE * RANGE) continue;
-      const age = now - c.deathTime;
+      const age = corpseAge(c);
       if (age >= CORPSE_LIFE) continue;
       if (world && _uFr.fr) { _uFr.s.center.set(c.x + 0.5, 0.3, c.y + 0.5); if (!_uFr.fr.intersectsSphere(_uFr.s)) continue; } // (off screen: no model — a battlefield's dead outnumber the living in view)
       used.add('c' + c.id);
@@ -4255,6 +4262,7 @@ gl_Position = projectionMatrix * mvPosition;`;
   // A cut sheaf's shape, made once and shared (its own materials only: each fades on its own)
   let sheafGeo = null;
   function cutSheaf(x, z, away){
+    if (!seenAt(x, z)) return;
     if (!sheafGeo) { const px = 1 / PX, H = 6 / HPX, st = [], hd = [], up = new THREE.Vector3(0, 1, 0);
       for (const k of [-1, 0, 1]) { const hk = H * (k ? 0.78 : 1), s = k * 2.5 * px * Math.SQRT1_2, dir = new THREE.Vector3(s, hk, -s), L = dir.length(), q = new THREE.Quaternion().setFromUnitVectors(up, dir.normalize());
         st.push([s / 2, hk / 2, -s / 2, 0.028, L, 0.028, q]); hd.push([s + dir.x * 0.035, hk + dir.y * 0.035, -s + dir.z * 0.035, 0.05, 0.09, 0.05, q]); }
@@ -4458,18 +4466,18 @@ gl_Position = projectionMatrix * mvPosition;`;
   // twenty wool puffs; the outlines follow the same spheres.
   function animalModel(kind, tc){ const p0 = POLY; POLY = 0.6; try { return ANIMAL_MODELS[kind](tc); } finally { POLY = p0; } }
   function bakeStill(g){
-    const live = []; g.traverse(o => { if (o.name === 'flag' || o.name === 'sails' || o.name === 'pennant' || o.name === 'portcullis' || o.name === 'cloth' || o.name === 'plate' || o.name === 'hoist' || o.name === 'anim' || o.name === 'crop' || o.name === 'ownEarth') live.push(o); else if (o.name === 'horseNeck' && o.parent && o.parent !== g) live.push(o.parent); });
+    const live = []; g.traverse(o => { if (o.name === 'flag' || o.name === 'sails' || o.name === 'pennant' || o.name === 'cloth' || o.name === 'plate' || o.name === 'hoist' || o.name === 'anim' || o.name === 'crop' || o.name === 'ownEarth') live.push(o); else if (o.name === 'horseNeck' && o.parent && o.parent !== g) live.push(o.parent); });
     const lift = live.filter(o => !live.some(p => p !== o && p.getObjectById(o.id)));   // (outermost only)
     g.updateMatrixWorld(true);
     const hold = new THREE.Group(); hold.updateMatrixWorld(true);
     // (a moving part merged too: round its own pivots — a horse's neck, head, tail — or whole, as the sails that only turn)
-    for (const o of lift) { hold.attach(o); if (o.name === 'cloth' || o.name === 'plate' || o.name === 'crop' || o.name === 'ownEarth') continue; if (o.name === 'sails' || o.name === 'portcullis') bakeWhole(o); else if (o.name === 'hoist' || o.name === 'anim') o.children.forEach(c => bakeRigid(c, null, true)); else bakeRigid(o, null, true); }   // (a hoist: its rope and its log, each moving on its own)
+    for (const o of lift) { hold.attach(o); if (o.name === 'cloth' || o.name === 'plate' || o.name === 'crop' || o.name === 'ownEarth') continue; if (o.name === 'sails') bakeWhole(o); else if (o.name === 'hoist' || o.name === 'anim') o.children.forEach(c => bakeRigid(c, null, true)); else bakeRigid(o, null, true); }   // (a hoist: its rope and its log, each moving on its own)
     bakeWhole(g);
     for (const o of lift) g.attach(o);
   }
   // A finished building's still parts never move: their matrices made once, not recomposed by three every frame (a town
   // is hundreds of them). Its moving parts (bakeStill's live ones, a horse) keep updating, under their frozen parents.
-  const LIVE_PARTS = new Set(['flag', 'sails', 'pennant', 'portcullis', 'cloth', 'plate', 'hoist', 'anim']);
+  const LIVE_PARTS = new Set(['flag', 'sails', 'pennant', 'cloth', 'plate', 'hoist', 'anim']);
   function freezeStill(g){
     const f = o => { if (LIVE_PARTS.has(o.name) || o.children.some(c => c.name === 'horseNeck')) return;
       o.matrixAutoUpdate = false; o.updateMatrix(); o.children.forEach(f); };
@@ -4487,7 +4495,7 @@ gl_Position = projectionMatrix * mvPosition;`;
   // each building takes a copy placed by its position — its geometry shared (a second barracks, an age-up's fifty
   // buildings: no model made again). Not a house or a farm (their shape is their spot's: their neighbours, their crop),
   // a site or a damaged one (their parts each their own). A copy's own: its root and its moving parts' transforms; its
-  // spots in the world (smoke, trainees) and a horse's gait seed set here.
+  // spots in the world (smoke) and a horse's gait seed set here.
   const SHARED_MODELS = new Set(['TC', 'BARRACKS', 'LCAMP', 'MCAMP', 'MILL', 'TOWER', 'PTOWER', 'MARKET', 'CASTLE']);
   const bldTemplates = new Map();
   function sharedModel(e, key){
@@ -4501,7 +4509,6 @@ gl_Position = projectionMatrix * mvPosition;`;
       if (o.userData.horseSeed !== undefined) o.userData.horseSeed = e.id * 0.37 % 1; }
     g.position.set(e.x, 0, e.y); g.userData.bid = e.id;
     if (g.userData.smoke) g.userData.smoke = g.userData.smoke.map(([x, y, z]) => [x + e.x, y, z + e.y]);
-    if (g.userData.trainees) g.userData.trainees = g.userData.trainees.map(t => ({ ...t, x: t.x + e.x, z: t.z + e.y }));
     freezeStill(g); return g;
   }
   // A model's key: what shapes it
@@ -4537,7 +4544,7 @@ gl_Position = projectionMatrix * mvPosition;`;
         if (o.name === 'horseNeck') horses.push({ neck: o, head: o.getObjectByName('horseHead'), tail: o.parent.getObjectByName('horseTail'), seed: o.parent.userData.horseSeed });
       });
       const pennants = [], cloths = [], hoists = [], anims = []; g.traverse(o => { if (o.name === 'anim') anims.push(o); if (o.name === 'pennant') pennants.push(o); if (o.name === 'cloth') cloths.push(o); if (o.name === 'hoist') hoists.push(o); });
-      rec = { obj: g, key, cloths, crop: e.btype === 'FARM' ? g.getObjectByName('crop') : null, earth: e.btype === 'FARM' ? g.getObjectByName('ownEarth') : null, sails: g.getObjectByName('sails'), horses, pennants, hoists, anims, smoke: g.userData.smoke, trainees: (g.userData.trainees || []).map(t => ({ ...t, obj: null, key: '' })), roof: e.complete && g.userData.roof ? g.userData.roof.map(p => ({ ...p, obj: null, key: '' })) : null, yard: g.userData.yard ? g.userData.yard.map(p => ({ ...p, obj: null, key: '' })) : null, portcullis: g.getObjectByName('portcullis'), team: e.team, age: ageOf(e) };
+      rec = { obj: g, key, cloths, crop: e.btype === 'FARM' ? g.getObjectByName('crop') : null, earth: e.btype === 'FARM' ? g.getObjectByName('ownEarth') : null, sails: g.getObjectByName('sails'), horses, pennants, hoists, anims, smoke: g.userData.smoke, barracks: e.btype === 'BARRACKS', roof: e.complete && g.userData.roof ? g.userData.roof.map(p => ({ ...p, obj: null, key: '' })) : null, yard: g.userData.yard ? g.userData.yard.map(p => ({ ...p, obj: null, key: '' })) : null, team: e.team, age: ageOf(e) };
       if (!e.complete) { rec.site = cp.drive; rec.siteOf = e.id; }
       else if (hurt) { const b = BLDGS[e.btype]; rec.dmg = buildingDamage(g, e.x, e.y, e.w || b.w, e.h || b.h, cp.drive, cp.look); rec.dmg.jump(Math.min(DMG_FROM, e.hp / e.maxHp)); }
       solids.set(e.id, rec);
@@ -4743,7 +4750,6 @@ gl_Position = projectionMatrix * mvPosition;`;
     const S0 = tp.S, off = [e.x - tp.x, e.y - tp.y], M = o => o && (map.get(o) || o);
     g.position.set(off[0], 0, off[1]); g.userData.bid = e.id; g.userData.tpl = tp;
     if (g.userData.smoke) g.userData.smoke = g.userData.smoke.map(([x, y, z]) => [x + off[0], y, z + off[1]]);
-    if (g.userData.trainees) g.userData.trainees = g.userData.trainees.map(t => ({ ...t, x: t.x + off[0], z: t.z + off[1] }));
     // (the planes are world-space and level: moved along the ground they cut the same; the levelling centre moves with it)
     const U = { siteY: { value: 0 }, siteJag: { value: 0 }, crumble: S0.crumble ? { value: 0 } : null, below: S0.below.clone(), lift: S0.lift ? S0.lift.clone() : null,
       level: S0.level ? { value: S0.level.value.clone().add(new THREE.Vector2(off[0], off[1])) } : null };
@@ -4931,7 +4937,7 @@ gl_Position = projectionMatrix * mvPosition;`;
   function siteDrive(S){
     const { H, set0, tops, later, floors, siteY, siteJag, below } = S;
     const setRing = y => { siteY.value = y; for (const [o, y0] of later) o.visible = y > y0 + 0.005; };
-    const setPieces = p => { const now = performance.now();
+    const setPieces = p => { const now = artNow();
       for (const q of set0) { const on = p >= q.when - 1e-6;
         if (on && q.at == null) q.at = now; else if (!on) q.at = null;
         const k = on ? Math.min(1, (now - q.at) / 260) : 0;
@@ -4984,11 +4990,12 @@ gl_Position = projectionMatrix * mvPosition;`;
     site = site || constructionSite(g, x0, z0, w, h, false, true);
     let shown = 1, target = 1, rate = 0.5, last = 1, st = site.damage(1);
     const bits = [], puffs2 = [];
-    const burst = (n, y, col) => { for (let i = 0; i < n; i++) {
+    const inSight = () => seenAt((box.min.x + box.max.x) / 2, (box.min.z + box.max.z) / 2);   // (its chunks and dust: only where it's seen)
+    const burst = (n, y, col) => { if (!inSight()) return; for (let i = 0; i < n; i++) {
       const m = new THREE.Mesh(unitBox, mat(col)), s0 = 0.03 + Math.random() * 0.04;
       m.scale.set(s0 * 1.4, s0, s0); m.position.set(box.min.x + Math.random() * (box.max.x - box.min.x), y, box.min.z + Math.random() * (box.max.z - box.min.z));
       g.add(m); bits.push({ m, v: new THREE.Vector3((Math.random() - 0.5) * 0.7, 0.3 + Math.random() * 0.4, (Math.random() - 0.5) * 0.7), age: 0, r: (Math.random() - 0.5) * 14 }); } };
-    const dust = (x, y, z, sc = 1) => { const m = new THREE.Mesh(unitSphere(), new THREE.MeshBasicMaterial({ color: '#b9a88c', transparent: true, opacity: 0.5, depthWrite: false }));
+    const dust = (x, y, z, sc = 1) => { if (!seenAt(x, z)) return; const m = new THREE.Mesh(unitSphere(), new THREE.MeshBasicMaterial({ color: '#b9a88c', transparent: true, opacity: 0.5, depthWrite: false }));
       m.position.set(x, y, z); m.scale.setScalar(0.05 * sc); g.add(m); puffs2.push({ m, age: 0, s: 0.05 * sc }); };
     const tick = dt => {
       if (shown !== target) {
@@ -5049,9 +5056,10 @@ gl_Position = projectionMatrix * mvPosition;`;
     const c = centerOf(e), b = BLDGS[e.btype], w = e.w || b.w, h = e.h || b.h;
     if (Math.abs(c.x - camAt.x) > RANGE || Math.abs(c.y - camAt.y) > RANGE) return;
     let g, d;
-    // (taken over: refreshBuildings won't drop it — so what stands about it goes now: the yard's trainees, a roof's archers)
+    // (taken over: refreshBuildings won't drop it — so what stands about it goes now: a roof's archers; a barracks' yard
+    // spearmen stay, fighting on: barracksCrew)
     if (rec && rec.dmg) { solids.delete(e.id); g = rec.obj; d = rec.dmg; g.userData.bid = null;
-      for (const t of (rec.trainees || []).concat(rec.roof || [], rec.yard || [])) dropVillager(t); rec.trainees = rec.roof = rec.yard = null; }
+      for (const t of (rec.roof || []).concat(rec.yard || [])) dropVillager(t); rec.roof = rec.yard = null; }
     else if (!isWallBtype(e.btype) && !isGateBtype(e.btype)) { if (!MODELS[e.btype]) return;   // (its damaged look: a copy, as a standing one's)
       const snap = { ...e, hp: 1, complete: true }; let cp; try { cp = siteCopy(siteTemplate(snap, modelKey(snap, true), true), snap); } catch (err) { return; }
       g = cp.obj; g.userData.bid = null; scene.add(g); d = buildingDamage(g, e.x, e.y, w, h, cp.drive, cp.look); }
@@ -5064,6 +5072,18 @@ gl_Position = projectionMatrix * mvPosition;`;
   function dropFalls(){ for (const f of falls) dropSolid({ obj: f.g }); falls.length = 0; }
   function animateFalls(dt){
     for (let i = falls.length - 1; i >= 0; i--) if (falls[i].d.tick(dt)) { dropSolid({ obj: falls[i].g }); falls.splice(i, 1); }
+  }
+  // The barracks' yard spearmen (barracksCrew, render-units: both views'): a rig each, posed as they stand — drilling,
+  // turned on a foe, fighting on as their barracks falls, falling last. Seen where the tile is in sight.
+  const crewRigs = new Map();
+  function yardCrews3D(){
+    yardCrewsStep(); const live = new Set();
+    for (const c of yardCrews.values()) { const opt = { unit: 'spearman', eq: soldierEquip('spearman', c.age, 0, 0, false) }, tc = teamColor(c.team);
+      for (const f of c.figs) { if (f.out) continue; live.add(f); let r = crewRigs.get(f); if (!r) crewRigs.set(f, r = { obj: null, key: '' });
+        if (f.kind === 'die') rigPose(r, 'die', Math.min(f.t, 1800) / DIE_LAB.life, false, { ...opt, noBlood: true }, tc, DIE_LAB.life / 50, false, null, true);
+        else rigPose(r, f.kind, f.t, false, opt, tc);
+        if (r.obj) { const fy = fog[Math.floor(f.z)]; r.obj.position.set(f.x, 0, f.z); r.obj.rotation.y = -f.hd; r.obj.visible = !!window.fogDisabled || !!(fy && fy[Math.floor(f.x)] === 2); } } }
+    for (const [f, r] of crewRigs) if (!live.has(f)) { dropVillager(r); crewRigs.delete(f); }
   }
   // A TC's garrisoned villagers up on the keep (render-units' roofCrew: where each stands, walking, aiming), posed here
   // with a bow, each its own villager's look; they loose as the sim spawns the volley (MIL_IMPACT.archer)
@@ -5081,13 +5101,12 @@ gl_Position = projectionMatrix * mvPosition;`;
         r.obj.rotation.y = -f.hd; r.obj.visible = rec.obj.visible; }
     });
   }
-  // A Castle's garrison up its towers (with a bow, loosing with its volleys: roofArchers') and in its yard, and the
-  // portcullis lifting for them (render-units' castleYard: where each stands and walks)
+  // A Castle's garrison up its towers (with a bow, loosing with its volleys: roofArchers') and in its yard
+  // (render-units' castleYard: where each stands and walks)
   function yardWalkers(rec){
     const e = entitiesById.get(rec.obj.userData.bid); if (!e) return;
     const Y = castleYard(e), tc = teamColor(rec.team), cd = e.atkCooldown || 0, ph = ((1 - cd / BUILDING_RELOAD + MIL_IMPACT.archer) % 1 + 1) % 1;
     const bow = { unit: 'archer', eq: { ...soldierEquip('archer', 0, 0, 0, false), civ: true } }, plain = {};
-    if (rec.portcullis) rec.portcullis.position.y = Y.gate * 18 / HPX;
     rec.yard.forEach((r, i) => {
       const f = Y.list[i];
       if (!f) { if (r.rig || r.obj) { dropVillager(r); r.rig = null; r.obj = null; r.key = ''; } return; }
@@ -5097,7 +5116,7 @@ gl_Position = projectionMatrix * mvPosition;`;
     });
   }
   function animateModels(dt){
-    animateFalls(dt);
+    animateFalls(dt); yardCrews3D();
     const t = aTick * 0.13;
     for (const rec of solids.values()) {
       if (rec.sails) rec.sails.rotation.z += dt * 0.9;
@@ -5116,11 +5135,7 @@ gl_Position = projectionMatrix * mvPosition;`;
         // (out of sight it stays as it was left: an enemy's gate doesn't work in the fog)
         if (!ge || buildingFogLevel(ge) === 2) rec.door.position.y = ge ? (ge.gateProgress || 0) * 26 / HPX : 0;
       }
-      if (rec.trainees) for (const tr of rec.trainees) { // the spearman's thrust on the pose cache (villagerPose's idiom), facing the dummy
-        const opt = { unit: 'spearman', eq: soldierEquip('spearman', rec.age, 0, 0, false) }, ph = ((aTick * 0.026 + tr.seed) % 1 + 1) % 1, step = Math.floor(ph * VIL_STEPS);
-        rigPose(tr, 'attack', ph, false, opt, teamColor(rec.team));
-        if (tr.obj) { tr.obj.position.set(tr.x, 0, tr.z); tr.obj.rotation.y = tr.yaw; }
-      }
+      if (rec.barracks) { const be = entitiesById.get(rec.obj.userData.bid); if (be && be.complete) barracksCrew(be); }   // (its yard's spearmen: yardCrews3D)
       if (rec.roof) roofArchers(rec);
       if (rec.yard) yardWalkers(rec);
       if (rec.horses) for (const h of rec.horses) {
@@ -5409,16 +5424,22 @@ gl_Position = projectionMatrix * mvPosition;`;
   }
   // Cosmetic dust puffs and flying loads (game-side, like the chips).
   const puffs = [], flying = [], loadCache = new Map();
+  // Is the ground at (x, z) in sight? Cosmetic effects (dust, chips, smoke, cut wheat, debris) spawn only there: the
+  // fog's shading only dims what stands in it, so one sprung in the shroud showed what the shroud hides.
+  const seenAt = (x, z) => { if (window.fogDisabled) return true; const r = fog[Math.floor(z)]; return !!r && r[Math.floor(x)] === 2; };
   function puffBurst(x, y, z, n = 4, col = '#cbb892'){
+    if (!seenAt(x, z)) return;
     for (let i = 0; i < n; i++) puffs.push({ p: new THREE.Vector3(x + (Math.random() - 0.5) * 0.12, y, z + (Math.random() - 0.5) * 0.12), s: 0.03, a: 0.7, col: bitCol(col), age: 0 });
   }
   let _usph = null; const unitSphere = () => _usph || (_usph = new THREE.SphereGeometry(1, 8, 6));
   // a chimney's smoke: soft grey puffs rising slowly, drifting, swelling and thinning out (updateFlyers)
   const smokes = [];
   function chimneyPuff(x, y, z){
+    if (!seenAt(x, z)) return;
     smokes.push({ p: new THREE.Vector3(x, y, z), s: 0.035, a: 0.45, col: bitCol('#c9c6c0'), age: 0, dx: 0.04 + Math.random() * 0.03 });
   }
   function oreChips(x, y, z, ang, cols){
+    if (!seenAt(x, z)) return;
     for (let i = 0; i < 5; i++) {
       const sp = 0.5 + Math.random() * 0.4, a2 = ang + Math.PI + (Math.random() - 0.5) * 1.8;
       chips.push({ p: new THREE.Vector3(x, y, z), s: new THREE.Vector3(0.02, 0.016, 0.022), col: bitCol(cols[i % cols.length]), rx: 0, rz: 0, v: new THREE.Vector3(Math.cos(a2) * sp, 0.7 + Math.random() * 0.5, Math.sin(a2) * sp), age: 0 }); }
@@ -5450,6 +5471,7 @@ gl_Position = projectionMatrix * mvPosition;`;
     const rx = tx, rz = tz;                                                         // (its true spot, before any work step-in)
     let v = villagers.get(e.id);
     if (!v) villagers.set(e.id, v = { obj: null, key: '', x: tx, z: tz, yaw: ty, stride: 0, lastT: 0 });
+    const gdt = simDt(v, 'st');   // game seconds: the walk-in keeps the sim's pace
     // At a drop-off the sim holds the villager for its throw (dropThrowPhase, js/logic.js): the throw plays on that clock.
     const tp = e.utype === 'villager' ? dropThrowPhase(e) : null;
     if (tp == null) v.throw = null;
@@ -5536,17 +5558,17 @@ gl_Position = projectionMatrix * mvPosition;`;
       if (d > 1e-5) ty = -Math.atan2(nz - v.z, nx - v.x);
       v.stride += d; p = { kind: wk, t: ((v.stride / WALK_TILES[wk]) % 1 + 1) % 1, opt: p.opt };
     } else if (far || ((mv || gliding) && !T)) { nx = tx; nz = tz;
-      // leaving a work spot on the move: the step-in offset walks off (at WALK_IN, game-speed scaled), never pops. The
+      // leaving a work spot on the move: the step-in offset walks off (at WALK_IN on the sim clock), never pops. The
       // offset is from where the unit truly stood LAST frame (v.prx): measured from its new spot, a rider's own run counted
       // as offset, outran WALK_IN and dragged the drawing behind until it snapped 2 tiles
       const ox = v.x - (v.prx ?? rx), oz = v.z - (v.prz ?? rz), od = Math.hypot(ox, oz);
-      if (!far && od > 0.01) { const k = Math.max(0, od - WALK_IN * GAME_SPEED * dt) / od; nx = tx + ox * k; nz = tz + oz * k; }
+      if (!far && od > 0.01) { const k = Math.max(0, od - WALK_IN * gdt) / od; nx = tx + ox * k; nz = tz + oz * k; }
       if (mv && !T && !v.throw && e.path.length) ty = -Math.atan2(e.path[0].y - e.y, e.path[0].x - e.x); // (a throw keeps facing its drop)
       else if (mv && !T && !v.throw && (nx - v.x) ** 2 + (nz - v.z) ** 2 > 1e-6) ty = -Math.atan2(nz - v.z, nx - v.x);   // (a press into contact, path-less: facing its slide)
     } else if (!mv && !v.throw && e.utype === 'villager' && (tx - v.x) ** 2 + (tz - v.z) ** 2 > 0.03 * 0.03) {
       // A villager off its spot (into a work spot, back out of one) walks there, at a walk, legs and all — a load in
       // hand stays in hand (the carrying walk); never over a throw (it stands for that: held below)
-      const dx = tx - v.x, dz = tz - v.z, d = Math.hypot(dx, dz), step = Math.min(d, WALK_IN * GAME_SPEED * dt), wk = p.opt && p.opt.load ? 'carry' : 'walk';
+      const dx = tx - v.x, dz = tz - v.z, d = Math.hypot(dx, dz), step = Math.min(d, WALK_IN * gdt), wk = p.opt && p.opt.load ? 'carry' : 'walk';
       nx = v.x + dx / d * step; nz = v.z + dz / d * step; v.stride += step;
       if (!T) ty = -Math.atan2(dz, dx);   // (stepping into a work spot: a sidestep, still facing the work — turned to the step, it swung away and back)
       p = { kind: wk, t: ((v.stride / WALK_TILES[wk]) % 1 + 1) % 1, opt: p.opt };
@@ -6082,7 +6104,7 @@ gl_Position = projectionMatrix * mvPosition;`;
     warmCompile(g).catch(() => {});
   }
   function updateUnits(){
-    const now = performance.now(), dt = lastUnitsAt ? Math.min(0.1, (now - lastUnitsAt) / 1000) : 0;
+    const now = artNow(), dt = lastUnitsAt ? Math.min(0.25, Math.max(0, now - lastUnitsAt) / 1000) : 0;   // (the art's clock: units animate with the sim)
     lastUnitsAt = now;
     const near = [];
     for (const e of entities) {
@@ -6110,7 +6132,7 @@ gl_Position = projectionMatrix * mvPosition;`;
     for (; wn < WHEAT_PUSH; wn++) WP[wn].set(1e6, 1e6, 0, 0.32);
     bladePush.length = 0;
     for (const { e, d2 } of near.slice(0, world ? MAX_UNITS_WORLD : MAX_UNITS)) {
-      used.add(e.id);
+      used.add(e.id); const su0 = SU.n;
       if (e.utype !== 'sheep_carcass') { // a soft contact shadow under every standing unit
         const r = e.utype === 'bear' ? 0.42 : e.utype === 'sheep' ? 0.3 : isMountedUnit(e.utype) || e.utype === 'ram' || e.utype === 'tradecart' ? 0.4 : e.utype === 'trebuchet' ? 0.6 : 0.2;
         const a = animals.get(e.id) || villagers.get(e.id);
@@ -6152,7 +6174,7 @@ gl_Position = projectionMatrix * mvPosition;`;
         continue;
       }
       // every unit is a 3D model (a person's rig, a machine's, an animal's): one whose rig isn't built yet shows once it is
-      if (e.utype === 'villager' || MIL3D.has(e.utype)) updateVillager3D(e, dt);
+      if ((e.utype === 'villager' || MIL3D.has(e.utype)) && updateVillager3D(e, dt) === false) { const v = villagers.get(e.id); if (!v || !v.obj || !v.obj.visible) SU.n = su0; }   // (no body yet: no shadow either)
     }
     SU.mesh.count = SU.n; sendInst(SU.mesh, SU.n);
     for (const [id, a] of animals) if (!used.has(id)) { dropAnimal(a); animals.delete(id); }
@@ -6500,7 +6522,7 @@ gl_Position = projectionMatrix * mvPosition;`;
     }
     const dt = lastNow ? Math.min(0.1, (now - lastNow) / 1000) : 0;
     lastNow = now; clockFrame(now);
-    // this frame's build budgets (set before anything poses — trainees pose in animateModels): a pose-cache build, 1.5ms of rig sampling, one rig template
+    // this frame's build budgets (set before anything poses — the yard crews pose in animateModels): a pose-cache build, 1.5ms of rig sampling, one rig template
     bakesLeft = 1; rigSampleUntil = performance.now() + 1.5; rigTemplateBudget = 1; firstSamples = FIRST_SAMPLES; frameParts.tpl = 0; frameParts.inst = 0; frameParts.samp = 0; frameParts.pose = 0;
     if (warmFrames > 0) { if (warmFrames === 1) { prewarmDragon(); warmedKinds.clear(); warmQueue.length = 0; prewarmShapes(); } warmFrames--; bakesLeft = rigTemplateBudget = Infinity; rigSampleUntil = Infinity; } // a match's first frames: every unit in its real rig at once (no stand-ins turning into place); the building warm-up only queued (one kind a frame, a second on)
     else if (unrevealed) { bakesLeft = rigTemplateBudget = Infinity; rigSampleUntil = Infinity; }   // a switch from 2D: its first frame whole, drawn while the 2D still shows
@@ -6664,6 +6686,7 @@ gl_Position = projectionMatrix * mvPosition;`;
     return { unit, building, resource, map: { x: mx, y: my }, tile: { x: Math.round(mx), y: Math.round(my) } };
   }
   function withPick(p, fn){ window.__pick3D = p; try { return fn(); } finally { window.__pick3D = null; } }
+  window.__povPickAt = (x, y) => world ? pick(x, y) : null;   // (the scenario editor: its placing, on the 3D view's ground)
   let lastTap = null;
   function tapAt(cx, cy, shift){
     const p = pick(cx, cy), now = performance.now(), same = lastTap && now - lastTap.t < 380 && ((p.unit && p.unit === lastTap.unit) || (p.building && p.building === lastTap.building));
@@ -7275,7 +7298,7 @@ gl_Position = projectionMatrix * mvPosition;`;
     corpseModels.clear();
     dropFalls();
     for (const [id, r] of vilCorpses) { dropVillager(r); scene.remove(r.blood); r.blood.geometry.dispose(); r.blood.material.dispose(); }
-    vilCorpses.clear();
+    vilCorpses.clear(); for (const r of crewRigs.values()) dropVillager(r); crewRigs.clear();
     tickPos.clear(); farmLive.clear(); lastPh.clear();
   }
 

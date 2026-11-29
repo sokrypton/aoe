@@ -433,12 +433,11 @@
                   id: uu.id, facing: 1, female: uu.female,
                   dir: uu.__lockDir ?? uu.dir, // the bodies and wrecks fall in the cell's facing
                   carrying: uu.utype === 'tradecart' ? 40 : 0, // show the gold spill
-                  deathTime: 0,
                 }));
                 let c = g.corpses[i];
                 c.facing = u.facing;
                 let t = performance.now() % 4100;
-                c.deathTime = performance.now() - (t < 2600 ? t : 12500 + (t - 2600));
+                c.ageMs = t < 2600 ? t : 12500 + (t - 2600);
                 drawCorpse(c);
                 unforce();
                 return;

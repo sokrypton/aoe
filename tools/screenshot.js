@@ -612,7 +612,7 @@ const SCENES = {
     // NOTE: do not clear corpseImpactFxDone here — respawned burst particles
     // never animate while the sim is paused and would freeze over the wreck.
     window.__setCorpseAge = (ms) => {
-      corpses.forEach(c => { c.deathTime = performance.now() - ms; });
+      corpses.forEach(c => { c.ageMs = ms; });
       if (typeof particles !== 'undefined') particles.length = 0;
       render();
     };

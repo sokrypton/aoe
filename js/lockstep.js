@@ -538,11 +538,6 @@ function lockstepBuildResyncState(){
   // resync/rejoin wire payload free of NUM_TEAMS x MAP^2 dead bytes.
   if (st.exploredSim) st.exploredSim = st.exploredSim.map(g => Array.from(g));
   st.map = { size: st.map.size, t: Array.from(st.map.t), res: Array.from(st.map.res) }; // typed arrays don't survive the JSON wire
-  // Corpse deathTime is performance.now()-epoch — meaningless on the peer's
-  // clock (page-load relative). Ship ages instead, same as the save path
-  // (js/save.js), and rebase on apply. Cosmetic only, but raw timestamps
-  // rendered every corpse instantly skeletal after a resync/rejoin.
-  st.corpses = st.corpses.map(c => ({...c, deathTime: undefined, ageAtSaveMs: performance.now() - c.deathTime}));
   // Plain JSON round-trip = exactly what the wire does, so the host applies
   // bit-identical state to what the guest receives. (No Set normalization
   // needed anymore: entity retry/avoid state is plain arrays/objects —
@@ -566,14 +561,7 @@ function lockstepApplyResync(state){
   entitiesById.clear();
   entities.forEach(e => entitiesById.set(e.id, e));
   projectiles = state.projectiles;
-  // Rebase shipped corpse ages onto THIS page's performance.now() epoch
-  // (see lockstepBuildResyncState). Older peers/states without ageAtSaveMs
-  // fall back to "just died".
-  {
-    let nowMs = performance.now();
-    corpses = (state.corpses || []).map(c =>
-      c.ageAtSaveMs !== undefined ? {...c, ageAtSaveMs: undefined, deathTime: nowMs - c.ageAtSaveMs} : c);
-  }
+  corpses = state.corpses || [];   // (aged by deathTick against the shipped tick: corpseAge)
   resources = state.resources;
   if (state.marketPrices) marketPrices = state.marketPrices; // global commodity exchange (js/core.js)
   unpackMap({ size: state.map.size, t: Uint8Array.from(state.map.t), res: Float64Array.from(state.map.res) }); // (wire arrays → typed)

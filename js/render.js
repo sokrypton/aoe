@@ -5,10 +5,11 @@
 const _drawPrev = new Map();   // unit id -> [x, y, tick] one tick before the newest
 // unit id -> the tick it last WALKED (moved on a path or a press — not a nudge): isDrawnMoving's settle window
 const _walkedAt = new Map();
+let _walkedSwept = 0;
 function noteDrawPositions(){
   for (const e of entities) if (e.type === 'unit') { const p = _drawPrev.get(e.id);
     if (p && (p[0] !== e.x || p[1] !== e.y) && (e.path.length > 0 || e.pressWalk >= p[2])) _walkedAt.set(e.id, tick); }   // (pressed since it was noted)
-  if (tick % 600 === 0) for (const id of _walkedAt.keys()) if (!entitiesById.has(id)) _walkedAt.delete(id);
+  if (tick - _walkedSwept >= 600 || tick < _walkedSwept) { _walkedSwept = tick; for (const id of _walkedAt.keys()) if (!entitiesById.has(id)) _walkedAt.delete(id); }   // (by ticks run: a frame may take several)
   _drawPrev.clear();
   for (const e of entities) if (e.type === 'unit') _drawPrev.set(e.id, [e.x, e.y, tick]);
 }
@@ -248,8 +249,8 @@ function renderFrame(){
   // tile-drawing loop below indexes map[y][x] assuming a fully populated
   // MAP x MAP grid, so bail out before that rather than crash.
   if (map.length === 0) return;
-  // Expired corpses go by wall-clock, so they still fade after game over (and under the 3D view, which returns below)
-  if (corpses.length && performance.now() - corpses[0].deathTime >= CORPSE_LIFE) corpses = corpses.filter(c => performance.now() - c.deathTime < CORPSE_LIFE);
+  // Decayed corpses go (here: the 3D view returns below too)
+  if (corpses.length && corpseAge(corpses[0]) >= CORPSE_LIFE) corpses = corpses.filter(c => corpseAge(c) < CORPSE_LIFE);
   // The 3D view is the world view (js/pov3d.js): the 2D map isn't drawn under it; the minimap still is.
   if (window.world3D) { drawMinimap(); return; }
 
@@ -469,6 +470,10 @@ function renderFrame(){
     allDrawable.push(t);
   });
 
+  // a fallen barracks' yard spearmen (barracksCrew), fighting on and falling where it stood: drawn as units are
+  yardCrewsStep();
+  for (const c of yardCrews.values()) if (c.fellAt != null) for (const f of c.figs) { const fy = fog[Math.floor(f.z)];
+    if (!f.out && (window.fogDisabled || (fy && fy[Math.floor(f.x)] === 2))) allDrawable.push({ type: 'yardFig', crew: c, fig: f, team: c.team, x: f.x - 0.5, y: f.z - 0.5, sortVal: f.x + f.z - 1 + 0.25 }); }   // (x, y: the draw loop's fog test)
   allDrawable.sort((a, b) => a.sortVal - b.sortVal);
   wheatWalkersFrame(allDrawable);   // (who stands in the wheat: its stalks part round them, and come over their legs)
 
@@ -540,6 +545,7 @@ function renderFrame(){
       if(e.part!=='ground') _silOccScratch.push(e); // plaza ground sits in the -1000 band, never occludes
     }
     else if(e.type==='farm_part') drawBuilding(e.entity, e.part); // flat — never occludes
+    else if(e.type==='yardFig') drawYardSpear2D(e.crew, e.fig);
     else if(e.type==='corpse') drawCorpse(e);
     else if(e.type==='stuckArrow') drawStuckArrow(e);
     else if(e.type==='tree'){ drawTreeEntity(e.x, e.y, e.part); _silOccScratch.push(e); } // trees occlude units too (AoE2)

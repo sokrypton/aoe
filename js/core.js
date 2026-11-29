@@ -450,6 +450,22 @@ function setTeamAge(team, age){
 }
 // +1 attack per Forging/Iron Casting held — spawn-time counterpart of the
 // apply() sweeps above (attack is snapshotted onto entities).
+// ---- A barracks' yard (both views' art and the sim's guard): its grid [A along the hall ±30, B out from it: the hall
+// wall at 13, the front fence at 51], authored in units of a 2×2 footprint (×w/2 for the real one). The sim frame:
+// a tile's centre at its integer. dummies: the yard's straw dummies by age (the Dark Age's two, one after); the guard
+// keeps to [A ±26] × [B 17..47], inside the fence.
+const BARRACKS_YARD = { dummies: [[[-12, 24], [12, 24]], [[0, 22]]], A: 26, B: [17, 47], post: 0.66 };
+const barracksDummies = age => BARRACKS_YARD.dummies[age === 0 ? 0 : 1];
+function barracksYardAt(e, A, B){ const s = (e.w || 3) / 2; return { x: e.x + s + (0.406 + B / 32 - 1) * s - 0.5, y: e.y + s + (1.031 - A / 32 - 1) * s - 0.5 }; }
+function barracksYardAB(e, x, y){ const s = (e.w || 3) / 2; return [(1.031 - 1 - (y + 0.5 - e.y - s) / s) * 32, ((x + 0.5 - e.x - s) / s + 1 - 0.406) * 32]; }
+// a point held inside the fence (the guard's ground)
+function barracksYardClamp(e, x, y){ let [A, B] = barracksYardAB(e, x, y); const Y = BARRACKS_YARD;
+  A = Math.max(-Y.A, Math.min(Y.A, A)); B = Math.max(Y.B[0], Math.min(Y.B[1], B)); return barracksYardAt(e, A, B); }
+// his post: a spear's reach out from the first dummy, toward the front fence
+function barracksGuardPost(e, age){ const [A, B] = barracksDummies(age)[0], p = barracksYardAt(e, A, B), q = barracksYardAt(e, A, B + 10);
+  const dx = q.x - p.x, dy = q.y - p.y, L = Math.sqrt(dx * dx + dy * dy) || 1; return { x: p.x + dx / L * BARRACKS_YARD.post, y: p.y + dy / L * BARRACKS_YARD.post }; }
+// the barracks guard's attack (logic.js updateBarracksGuard; the UI shows it): a spearman's, with the forge's cards
+function barracksGuardAtk(team){ return UNITS.spearman.atk + (FORGE_UNITS.has('spearman') ? upgradeAtkBonus(team) : 0); }
 function upgradeAtkBonus(team){
   return (hasUpgrade(team,'forging') ? 1 : 0) + (hasUpgrade(team,'iron_casting') ? 1 : 0);
 }
@@ -785,7 +801,7 @@ const BLDGS={
   // (see createBuilding in entities.js) — the extra footprint is just a
   // bigger plot of tilled ground for the crop art to fill, not extra food.
   FARM:{name:'Farm',w:2,h:2,hp:480,cost:{w:60},isFarm:true,food:175,buildTime:T30(450),armor:{m:0,p:0},desc:'Constant source of Food. Placed on flat land.',icon:'🌱'},
-  BARRACKS:{name:'Barracks',w:3,h:3,hp:1200,hpAge:[1200,1500,1800],cost:{w:175},builds:['militia','spearman','archer','scout','ram'],researches:['forging','iron_casting','scale_armor','chain_mail','fletching','bodkin_arrow','ballistics','masonry','fortified_wall'],buildTime:T30(1500),armor:{m:0,p:7},desc:'Trains units and researches military, armor, and fortification upgrades.',icon:'⚔️'},
+  BARRACKS:{name:'Barracks',w:3,h:3,hp:1200,hpAge:[1200,1500,1800],cost:{w:175},builds:['militia','spearman','archer','scout','ram'],researches:['forging','iron_casting','scale_armor','chain_mail','fletching','bodkin_arrow','ballistics','masonry','fortified_wall'],buildTime:T30(1500),armor:{m:0,p:7},desc:'Trains units and researches military, armor, and fortification upgrades. Its yard spearman strikes enemies that come within reach of the fence.',icon:'⚔️'},
   // Watch Tower doubles as a WALL BASTION here — a deliberate deviation from
   // AoE2, which never lets a tower sit inside a wall line. Because ours anchors
   // the wall, it's the strongest link: hp 2000 (above the 1800 stone wall) and
@@ -1038,11 +1054,28 @@ function newMatchSeed(seed){
   return matchSeed;
 }
 
-// Corpse decay timeline (wall-clock ms, AoE2-style): fresh body until
+// Corpse decay timeline (game-time ms, AoE2-style): fresh body until
 // CORPSE_SKEL, then bones, fading out over the last 3s before CORPSE_LIFE (pruned
-// in render(), both views); CORPSE_MAX caps how many lie about at once (logic.js).
+// in render() and loop.js); CORPSE_MAX caps how many lie about at once (logic.js).
 // See drawCorpse() in render-units.js.
 const CORPSE_SKEL=12000, CORPSE_LIFE=45000, CORPSE_MAX=200;
+// Viewer-only: game seconds on the sim's own clock (the drawn tick plus the frame's fraction of the next) — what
+// sim-paced cosmetics step by, so they keep up with the sim at any speed and stop when it pauses.
+function simFrac(){ return (typeof accumulator !== 'undefined' && typeof timeStep !== 'undefined' && timeStep > 0) ? Math.min(1, accumulator / timeStep) : 0; }
+function simClock(){ return (tick + simFrac()) / TPS; }
+// Game seconds since the last call for clock holder S (S[k]); 0 on the first, never negative (a rollback), ≤ 2 (a load)
+// The art's clock in ms (viewer-only): sim time at the pace the art's timings were authored for — real ms at the
+// default 2× speed. Faster with the game, still when it pauses, never ahead of what the sim has run.
+const ART_SPEED = 2;
+function artNow(){ return simClock() * 1000 / ART_SPEED; }
+function simDt(S, k){ const n = simClock(), d = S[k] == null ? 0 : Math.min(2, Math.max(0, n - S[k])); S[k] = n; return d; }
+// A corpse's age in game-time ms: sim ticks since its death plus the drawn part of the next (decay follows the game's
+// speed and pauses with it; saves and resyncs carry deathTick as is). Viewer-only: never read by the sim. A lab pins an
+// age with c.ageMs.
+function corpseAge(c){
+  if (c.ageMs !== undefined) return c.ageMs;
+  return Math.max(0, (tick - (c.deathTick || 0) + simFrac()) * 1000 / TPS);
+}
 // Arrows that landed stay stuck where they hit — the ground (a miss), a unit's body (riding with it; they drop where
 // it falls), a building's wall — then fade. Cosmetic like corpses: the sim never reads them; keyed by the projectile's
 // id, so a lockstep rollback replaying the impact doesn't stick it twice. At most STUCK_PER_HOST in any one target.
@@ -1053,7 +1086,7 @@ function stickArrow(p, host){
   if (!STUCK_ARROWS || window.__headlessSim || stuckArrows.some(a => a.pid === p.id)) return;
   if (p.attackerSnap && p.attackerSnap.utype === 'trebuchet') return;   // (a stone shatters: shotLanded)
   let gx=p.tx-p.startX, gy=p.ty-p.startY, gl=Math.sqrt(gx*gx+gy*gy)||1, sn=p.attackerSnap;
-  let a={ type:'stuckArrow', pid:p.id, team:-1, dx:gx/gl, dy:gy/gl, t:performance.now(), x:p.tx, y:p.ty, h:0, hostId:null, ox:0, oy:0,
+  let a={ type:'stuckArrow', pid:p.id, team:-1, dx:gx/gl, dy:gy/gl, t:artNow(), x:p.tx, y:p.ty, h:0, hostId:null, ox:0, oy:0,
     tilt:0.45+cosmeticRandom()*0.35, fl:(sn && sn.utype==='archer' && hasUpgrade(sn.team,'fletching')) ? sn.team : null };
   if (host) {
     a.hostId=host.id;
@@ -1097,7 +1130,7 @@ function stoneLanded(p, host){
 // Once per frame (either view): drop the faded, ride the hosts, and let a dead host's arrows fall where it lay.
 // Returns each live arrow's opacity (1, then fading out) in a.alpha; a.hidden while its host is garrisoned.
 function tendStuckArrows(){
-  let now=performance.now();
+  let now=artNow();
   stuckArrows=stuckArrows.filter(a => now-a.t < STUCK_LIFE+STUCK_FADE);
   for (let a of stuckArrows) {
     let age=now-a.t; a.alpha=age<STUCK_LIFE ? 1 : 1-(age-STUCK_LIFE)/STUCK_FADE; a.hidden=false;
@@ -1107,10 +1140,6 @@ function tendStuckArrows(){
     if (h.type==='unit') { if (h.garrisonedIn) a.hidden=true; a.x=h.x+a.ox; a.y=h.y+a.oy; }
   }
 }
-// Tick-based corpse lifetime for the headless simulator only: render.js prunes
-// corpses by wall-clock (CORPSE_LIFE ms), but headless never runs render(), so
-// it prunes by tick age instead to bound memory (~CORPSE_LIFE at 30 tps).
-const CORPSE_LIFE_TICKS=T30(1350);
 
 // ---- GAME STATE ----
 let map=[], entities=[], entitiesById=new Map(), corpses=[], selected=[], camX=0, camY=0, tick=0;

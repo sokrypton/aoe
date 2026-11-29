@@ -122,11 +122,10 @@ function update(){
   updateScenario(); // js/triggers.js — authored scenario triggers (no-op without a script)
   refreshPopulationCounts();
 
-  // Headless self-play never runs render() (js/render.js), the only place
-  // corpses (cosmetic, wall-clock lifetimed) get pruned — so trim them here by
-  // tick age to bound memory over long simulated matches. No-op with UI.
+  // Headless self-play never runs render() (js/render.js), which prunes the decayed corpses — so trim them here to
+  // bound memory over long simulated matches. No-op with UI.
   if (window.__headlessSim && corpses.length) {
-    corpses = corpses.filter(c => tick - (c.deathTick || 0) < CORPSE_LIFE_TICKS);
+    corpses = corpses.filter(c => corpseAge(c) < CORPSE_LIFE);
   }
 
   detExitSim();
@@ -137,10 +136,11 @@ function update(){
 // Everything here is visual-only state the sim never reads: it runs at
 // frame cadence from gameLoop() on host AND guest, OUTSIDE the
 // deterministic sim tick — so it needs no lockstep agreement, no checksum
-// coverage, and no rollback treatment (see js/determinism.js). Frame-scaled
-// via elapsedMs/timeStep so it's frame-rate independent.
-function updateCosmetics(elapsedMs){
-  advanceParticles(elapsedMs);
+// coverage, and no rollback treatment (see js/determinism.js). Stepped by the
+// sim's own clock (simDt), so it's frame-rate independent.
+const _cosClock = {};
+function updateCosmetics(){
+  advanceParticles(simDt(_cosClock, 't') * TPS);   // (by the ticks the sim ran: with it at any speed, never ahead)
   updateBuildingDamageFx();
   // Periodic sweep of per-entity cosmetic bookkeeping keyed by id — these
   // Maps/Sets otherwise keep entries for every unit/building that ever
@@ -164,8 +164,7 @@ function updateCosmetics(elapsedMs){
 }
 
 // Particle physics: position/drag/gravity/ground-bounce/life countdown.
-function advanceParticles(elapsedMs){
-  let steps = elapsedMs / timeStep;
+function advanceParticles(steps){
   particles.forEach(p => {
     p.x += p.vx * steps;
     p.y += p.vy * steps;

@@ -295,6 +295,29 @@ async function withPage(browser, port, entry, fn){
       return T;
     })),
 
+    // ---------------------------------------------- the barracks' yard guard
+    // One spearman of the building's (e.guard, logic.js updateBarracksGuard): strikes as a spearman (atk 3, +15 vs
+    // cavalry, a 3 s reload) whatever is within MELEE_RANGE of the fenced yard, never leaving it; nothing farther.
+    'barracks-yard-guard': (page) => withPage(browser, port, '/tools/sim.html', p => p.evaluate(() => {
+      const T = window.__T;
+      loadScenario({ map:'medium', seed:6, numTeams:2, controllers:['human','human'], ages:[1,0], entities:[] });
+      gameStarted = true; window.__headlessSim = true;
+      for (let y = 40; y < 60; y++) for (let x = 14; x < 38; x++) { const t = map[y][x]; if (!t.occupied) { t.t = TERRAIN.GRASS; t.res = 0; } }
+      passabilityChangedAt(14, 40, 24, 20);
+      const bk = createBuilding('BARRACKS', 22, 46, 0); bk.complete = true;
+      const mil = createUnit('militia', 22, 50, 1), sc = createUnit('scout', 24.5, 49.6, 1), far = createUnit('militia', 30, 58, 1);
+      const hp = [mil.hp, sc.hp, far.hp]; let outside = 0, strikes = [];
+      for (let i = 0; i < TPS * 30; i++) { update(); const g = bk.guard; if (!g) continue;
+        const c = barracksYardClamp(bk, g.x, g.y); if (Math.hypot(c.x - g.x, c.y - g.y) > 1e-6) outside++;
+        if (g.cd === UNITS.spearman.rof - 1) strikes.push(tick); }
+      T.ok('guard: a spearman\'s reload between strikes', strikes.length > 2 && strikes[1] - strikes[0] === UNITS.spearman.rof);
+      T.ok('guard: the scout in reach takes the cavalry bonus and falls', sc.hp <= 0 && (hp[1] - Math.max(0, sc.hp)) >= 3 * 18 - 18);
+      T.ok('guard: the militia in reach is struck', hp[0] - mil.hp > 0 && (hp[0] - mil.hp) % 3 === 0);
+      T.ok('guard: the one out of reach is untouched', far.hp === hp[2]);
+      T.ok('guard: never outside the fence', outside === 0);
+      return T;
+    })),
+
     // ---------------------------------------------- age-scaled building HP
     // AoE2 buildings gain HP each age (House 550/750/900, Barracks
     // 1200/1500/1800). Ours were flat at the Dark-Age figure forever.
@@ -2027,7 +2050,7 @@ async function withPage(browser, port, entry, fn){
       const occ = map.map(r => r.map(c => c.occupied).join(',')).join(';');
       const grids = teamExploredGrid.map(g => Array.from(g).join('')).join('|');
       const save = serializeGameForWire();
-      T.ok('v12 stamp + tps', save.version === 12 && save.tps === TPS);
+      T.ok('v13 stamp + tps', save.version === 13 && save.tps === TPS);
       T.ok('fog-on save carries RLE grids', Array.isArray(save.teamExploredGrids));
       T.ok(`compact (${(JSON.stringify(save).length / 1024).toFixed(1)}KB < 40KB)`, JSON.stringify(save).length < 40 * 1024);
       T.ok('occupied never serialized', JSON.stringify(save.map).indexOf('occupied') < 0);

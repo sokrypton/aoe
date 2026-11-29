@@ -252,9 +252,8 @@ function _gPaint(A, tx0, ty0, tx1, ty1){   // repaint the tiles tx0..tx1 × ty0.
       // the next: a worn edge, in pixels, not a line and not a blur)
       // (round a building: bare for a tile or so out — its edge wandering in and out as a patch's own, not a frame round it)
       const lobe = wear > 0 ? (L11(i, j) - 0.5) * 1.1 + (L12(i, j) - 0.5) * 0.4 : 0;
-      const trod = k0 >> 8 & 3;                                                   // (a path: thinned, worn through, bare)
-      const m = Math.max((patch - 0.56) * 8, wear > 0 ? (wear - 0.3 + lobe * 0.6) * 1.9 : -9,   // (as gentle a fall-off as a patch's own: bare for a tile out, thinning over the next)
-        trod ? trod * 0.34 - 0.1 : -9) + (GROUND_TOON ? 0 : (h - 0.5) * 0.3) + (E13(i, j) - 0.5) * 0.3;
+      const m = Math.max((patch - 0.56) * 8, wear > 0 ? (wear - 0.3 + lobe * 0.6) * 1.9 : -9) +   // (as gentle a fall-off as a patch's own: bare for a tile out, thinning over the next)
+        (GROUND_TOON ? 0 : (h - 0.5) * 0.3) + (E13(i, j) - 0.5) * 0.3;
       if (GROUND_TOON) c = m > 0.5 ? (m < 0.62 ? TOON_DIRT_IN : _toonDirt(px, py)) : m > 0.4 ? TOON_RIM : _toonGrass(px, py);   // (dirt inside a darker rim, a shade at its edge; grass in two tones)
       else c = m > 0.62 ? GROUND_DIRT : m > 0.44 ? GROUND_THIN : m > 0.27 ? GROUND_STRAW : m > 0.1 ? GROUND_DRY : c;
     }
@@ -268,19 +267,7 @@ function _gPaint(A, tx0, ty0, tx1, ty1){   // repaint the tiles tx0..tx1 × ty0.
 function _gCode(x, y, old){
   const t = map[y][x], f = fog[y] ? fog[y][x] : 0; let b = old & 120;
   if (f === 2 || window.fogDisabled) { const e = t.occupied != null ? entitiesById.get(t.occupied) : null; b = e && e.type === 'building' && e.btype !== 'FARM' && !isWallBtype(e.btype) && !isGateBtype(e.btype) ? (e.btype === 'TC' ? 24 : 8) : e && e.btype === 'FARM' ? (e.exhausted ? 96 : 64) : 0; }
-  return t.t | b | (old & 768);   // (+ 256 / 512: how trodden — groundTread)
-}
-// Paths: where people walk, the grass wears — thin at first, then to bare earth. Counted here, by the viewer alone
-// (never the sim's: it is lost with the page, and only what this player can see is counted): every GROUND_TREAD_EVERY
-// ticks each walking unit in sight treads the tile it is on.
-const GROUND_TREAD_EVERY = 4, GROUND_TREAD = [14, 40, 90];   // (treads to thin the grass, to wear it through, to bare it)
-function groundTread(A){
-  A.treadLv = A.treadLv || (i => { const n = A.tread[i]; return n >= GROUND_TREAD[2] ? 3 : n >= GROUND_TREAD[1] ? 2 : n >= GROUND_TREAD[0] ? 1 : 0; });
-  if (tick === A.treadTick || tick % GROUND_TREAD_EVERY) return; A.treadTick = tick;
-  for (const e of entities) { if (e.type !== 'unit' || e.hp <= 0 || e.garrisonedIn || !e.path.length || e.utype === 'dragon' || isHarmlessAnimal(e)) continue;
-    const x = Math.round(e.x), y = Math.round(e.y); if (x < 0 || y < 0 || x >= MAP || y >= MAP) continue;
-    if (!(window.fogDisabled || sameSide(e.team, myTeam) || (fog[y] && fog[y][x] === 2))) continue;
-    const i = y * MAP + x; if (A.tread[i] < 60000) A.tread[i]++; }
+  return t.t | b;
 }
 // The first painting of the picture, off the page's thread, in square blocks shared out among workers — no pause at a
 // match's start (a big map's picture is a second's work). Till a block comes back its tiles show their kind's plain
@@ -344,16 +331,15 @@ function _gShown(A, x0, y0, x1, y1, K){ for (let y = y0; y <= y1; y++) A.shown.s
 function groundShowsField(e){ const A = _gart; return !!(A && A.shown && A.shown[e.y * MAP + e.x] & 64); }
 function groundArt(){
   if (!_gart || _gart.n !== MAP || _gart.map !== map) { const c = document.createElement('canvas'); c.width = c.height = MAP * GROUND_PX; const x = c.getContext('2d');
-    _gart = { n: MAP, map, c, x, d: x.createImageData(c.width, c.height), kind: new Uint16Array(MAP * MAP), tread: new Uint16Array(MAP * MAP), treadTick: -1, ver: 0 };
+    _gart = { n: MAP, map, c, x, d: x.createImageData(c.width, c.height), kind: new Uint16Array(MAP * MAP), ver: 0 };
     for (let y = 0; y < MAP; y++) for (let x2 = 0; x2 < MAP; x2++) _gart.kind[y * MAP + x2] = _gCode(x2, y, 0);
     _gart.shown = _gart.kind.slice(); _gart.pend = [];   // (shown: the codes as painted — a mend in a worker lands later)
     if (!_gPaintAway(_gart)) { _gPaint(_gart, 0, 0, MAP - 1, MAP - 1); x.putImageData(_gart.d, 0, 0); }
     _gart.ver++; _gart.dirty = null; return _gart; }
   const A = _gart, K = A.kind, R0 = GROUND_WEAR_ON ? Math.ceil(GROUND_WEAR) + 1 : 1, ch = []; let x0, y0, x1, y1;
-  groundTread(A);
   if (A.away > 0) return A;   // (being painted in the workers: mended once it's all in — the tiles' codes wait till then)
-  // (a tile more trodden mends just round itself; any other change, as far as a building wears the ground)
-  for (let y = 0; y < MAP; y++) for (let x = 0; x < MAP; x++) { const o = K[y * MAP + x], k = _gCode(x, y, o) & ~768 | A.treadLv(y * MAP + x) << 8; if (k !== o) { K[y * MAP + x] = k; ch.push(x, y, (k ^ o) & ~768 ? R0 : 1); } }
+  // (a change mends as far round as a building wears the ground)
+  for (let y = 0; y < MAP; y++) for (let x = 0; x < MAP; x++) { const o = K[y * MAP + x], k = _gCode(x, y, o); if (k !== o) { K[y * MAP + x] = k; ch.push(x, y, R0); } }
   // (repainted in boxes, each round changes that lie together: a building is one box, a felled tree a small one —
   // never one box round two changes at opposite ends of the map)
   const boxes = [];
