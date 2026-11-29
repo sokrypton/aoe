@@ -668,6 +668,12 @@ function wallMatOf(b){
   let m = wallMat(b.btype);
   return m === 'stone' && hasUpgrade(b.team, 'fortified_wall') ? 'stonef' : m;
 }
+// A tower's stub toward a neighbour: that run's material; to another tower, stone only between two stone towers (a tower
+// has no wall material of its own). The 3D's tower links (towerLink, js/pov3d.js) use the same.
+function towerLinkMat(e, n){
+  if (!isTowerBtype(n.btype)) return wallMatOf(n) || 'wood';
+  return e.btype === 'TOWER' && n.btype === 'TOWER' ? wallMatOf({ btype: 'SWALL', team: e.team }) : 'wood';
+}
 // mat: restrict to one material family (towers always connect). Omitted =>
 // any wall-like neighbor.
 function isWallLike(b, mat){
@@ -2447,14 +2453,14 @@ function drawBuilding(e, part = null){
     if (drawsWallStubs(e)) {
     let sN = getConnectedBuilding(e.x, e.y + 1);
     if (isWallLike(sN) && !isWallBtype(sN.btype)) {
-      let m2 = wallMatOf(sN) || 'wood', lt2 = m2!=='wood'?4.5:3.5;
+      let m2 = towerLinkMat(e, sN), lt2 = m2!=='wood'?4.5:3.5;
       drawWallLink(sx, linkY - 0.5, -32, 16, wallH * wlRise(e.x, e.y, e.x, e.y + 1), darken, 8, _wlBare(e.x, e.y + 1) ? 0 : m2!=='wood'?5:lt2*Math.sqrt(5)/2, null, tc, lt2, false, m2, wallLift(e.x, e.y));
     }
 
     // East neighbor (x+1)
     let eN = getConnectedBuilding(e.x + 1, e.y);
     if (isWallLike(eN) && !isWallBtype(eN.btype)) {
-      let m3 = wallMatOf(eN) || 'wood', lt3 = m3!=='wood'?4.5:3.5;
+      let m3 = towerLinkMat(e, eN), lt3 = m3!=='wood'?4.5:3.5;
       drawWallLink(sx, linkY - 0.5, 32, 16, wallH * wlRise(e.x, e.y, e.x + 1, e.y), darken, 8, _wlBare(e.x + 1, e.y) ? 0 : m3!=='wood'?5:lt3*Math.sqrt(5)/2, null, tc, lt3, false, m3, wallLift(e.x, e.y));
     }
     for (const [ddx, ddy, ox, oy] of WALL_DIAGS) if (wallDiag(_wlLike, e.x, e.y, ddx, ddy)) {

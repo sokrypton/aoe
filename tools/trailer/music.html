@@ -9,18 +9,15 @@
 </script>
 <script src="../../js/audio.js"></script>
 <script>
-// Render `mood` (peace0..2 / war / danger / dragon) offline: `phrases` phrases from the top (a peacetime tune: once
-// through, its own length; no rests), then `tail` s for the reverb — → a 16-bit stereo WAV (peak -1 dB), base64.
-window.renderMusic = async (mood, phrases, tail = 3, rate = 48000) => {
-  detectMusicMood = () => mood.startsWith('peace') ? 'peace' : mood; teamAge[0] = mood.startsWith('peace') ? +mood.slice(5) : 0;
-  const tune = AGE_TUNES[teamAge[0]], n = phrases || (mood.startsWith('peace') ? tune.order.length * tune.leads.length : 8);
-  // the length first (each phrase books the next at its own duration), on a throwaway context
-  // (an offline context is 'suspended' till it renders, and the music skips booking on a suspended one — the game's
-  // wait for a first click: it's shown one that's running)
-  const running = ctx => new Proxy(ctx, { get: (t, k) => k === 'state' ? 'running' : typeof t[k] === 'function' ? t[k].bind(t) : t[k] });
-  const book = ctx => { audioCtx = running(ctx); masterOut = null; _musicIn = null; _drone = null; _buses = []; ambientSeq = 0; _orderPos = 0; _restLeft = 0; _playedKey = '';
-    let t = 0.05; for (let i = 0; i < n; i++) { _restLeft = 0; t += playAmbientChord(t); }
-    droneTo(t, 0, 0); return t; };   // (the drone eases out after the last phrase — stopDrone ramps from 'now', 0 offline)
+// (an offline context is 'suspended' till it renders, and the music skips booking on a suspended one — the game's
+// wait for a first click: it's shown one that's running)
+const running = ctx => new Proxy(ctx, { get: (t, k) => k === 'state' ? 'running' : typeof t[k] === 'function' ? t[k].bind(t) : t[k] });
+const fresh = ctx => { _cr = 12345; audioCtx = running(ctx); masterOut = null; _musicIn = null; _drone = null; _buses = []; ambientSeq = 0; _orderPos = 0; _restLeft = 0; _playedKey = ''; };
+const peaceAge = mood => mood.startsWith('peace') ? +mood.slice(5) : null;
+
+// `book(ctx)` books everything and returns where the music ends; rendered twice (the length first, on a throwaway
+// context) + `tail` s for the reverb → a 16-bit stereo WAV (peak -1 dB), base64.
+async function render(book, tail = 3, rate = 48000) {
   const len = book(new OfflineAudioContext(2, rate, rate)) + tail;
   const ctx = new OfflineAudioContext(2, Math.ceil(len * rate), rate); book(ctx);
   const buf = await ctx.startRendering(), L = buf.getChannelData(0), R = buf.getChannelData(1), N = L.length;
@@ -33,5 +30,29 @@ window.renderMusic = async (mood, phrases, tail = 3, rate = 48000) => {
   for (let i = 0; i < N; i++) for (const [c, ch] of [[0, L], [1, R]]) dv.setInt16(44 + i * 4 + c * 2, Math.max(-1, Math.min(1, ch[i])) * 32767, true);
   const u = new Uint8Array(dv.buffer); let bin = ''; for (let i = 0; i < u.length; i += 0x8000) bin += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000));
   return { b64: btoa(bin), secs: len };
+}
+
+// One mood (peace0..2 / war / danger / dragon): `phrases` from the top (a peacetime tune: once through, no rests).
+window.renderMusic = (mood, phrases) => {
+  detectMusicMood = () => peaceAge(mood) != null ? 'peace' : mood; teamAge[0] = peaceAge(mood) || 0;
+  const tune = AGE_TUNES[teamAge[0]], n = phrases || (peaceAge(mood) != null ? tune.order.length * tune.leads.length : 8);
+  return render(ctx => { fresh(ctx);
+    let t = 0.05; for (let i = 0; i < n; i++) { _restLeft = 0; t += playAmbientChord(t); }
+    droneTo(t, 0, 0); return t; });   // (the drone eases out after the last phrase — stopDrone ramps from 'now', 0 offline)
 };
+
+// A sequence of moods, each held `secs` ([[mood, secs], ...]), crossing over as the game does: its clock (wakes every
+// MUSIC_WAKE_MS, books MUSIC_AHEAD) and its watcher (every 250 ms → moodChangeAt) on a virtual time; the last phrase
+// plays out.
+window.renderMusicPlan = plan => render(ctx => { fresh(ctx);
+  let now = 0, next = 0.05, from = 0; const at = plan.map(([m, s]) => [m, from += s]);
+  const moodNow = () => (at.find(([, e]) => now < e) || at[at.length - 1])[0];
+  detectMusicMood = () => peaceAge(moodNow()) != null ? 'peace' : moodNow();
+  teamAge[0] = peaceAge(plan[0][0]) || 0; _currentKey = musicKey(detectMusicMood());
+  for (let step = 0; now < from; step++, now = step * 0.05) {
+    const m = moodNow(); if (peaceAge(m) != null) teamAge[0] = peaceAge(m);
+    if (step % 5 === 0 && musicKey(detectMusicMood()) !== _currentKey) next = moodChangeAt(detectMusicMood(), now + 0.05);
+    if (step % 2 === 0) while (next - now <= MUSIC_AHEAD) next += playAmbientChord(next);
+  }
+  droneTo(next, 0, 0); return next; });
 </script>

@@ -5,7 +5,7 @@ const { startServer, requireChromium, launchBrowser } = require('../lib/harness'
 const FPS=30, DT=1000/FPS;
 const OUT=path.join(__dirname,'out'); fs.mkdirSync(OUT,{recursive:true});   // (frames, scene clips, the cut: git-ignored)
 const ease=t=>t<0?0:t>1?1:t*t*(3-2*t);
-async function open({seed=31, fog=false, map='medium', dragon=false, players=2}={}){
+async function open({seed=31, fog=false, map='medium', dragon=false, players=2, init=null}={}){   // init: page globals set before the game loads
   const srv=await startServer('/index.html'); const base='http://127.0.0.1:'+srv.address().port; const b=await launchBrowser(requireChromium(),false);
   const ctx=await b.newContext({viewport:{width:1280,height:720},deviceScaleFactor:1.5}); const p=await ctx.newPage(); p.on('pageerror',e=>console.log('ERR',e.message));
   await p.addInitScript(()=>{
@@ -17,6 +17,7 @@ async function open({seed=31, fog=false, map='medium', dragon=false, players=2}=
     setInterval(()=>{ if(!manual) flush(real()); },16);
     window.__vclock={ manual:()=>{ manual=true; }, step:ms=>{ vt+=ms; flush(vt); } };
   });
+  if(init) await p.addInitScript(init);
   await p.goto(base+'/index.html?view=2d'); await p.waitForFunction(()=>{const x=document.getElementById('start-game-btn'); return x&&!x.disabled;},null,{timeout:30000});
   await p.evaluate(({seed,fog,players})=>{ window.playSound=()=>{}; window.__pendingMatchSeed=seed;
     const r=document.querySelector(`input[name="fogmode"][value="${fog?'fog':'open'}"]`); if(r) r.checked=true;
@@ -94,7 +95,7 @@ async function startCapture(p, out){
     window.__vclock.manual();
     const out=document.createElement('canvas'); out.width=byId('game').width; out.height=byId('game').height; const X2=out.getContext('2d');
     const hold=document.createElement('canvas'); hold.width=out.width; hold.height=out.height;
-    window.__card=null; window.__xf=null;
+    window.__card=null; window.__xf=null; window.__cursor=null;
     window.__snap=()=>{ hold.getContext('2d').drawImage(out,0,0); window.__xf={a:1}; };
     window.__frame=(ms)=>{
       window.__vclock.step(ms);
@@ -112,6 +113,11 @@ async function startCapture(p, out){
         else if(c.text){ const y=h*0.84; X2.font='700 40px Cinzel, Georgia, serif'; const tw=X2.measureText(c.text).width;
           X2.fillStyle='rgba(20,12,4,.55)'; X2.fillRect(w/2-tw/2-34,y-38,tw+68,76); X2.fillStyle='#f6e7bf'; X2.shadowColor='rgba(0,0,0,.7)'; X2.shadowBlur=8; X2.fillText(c.text,w/2,y+2); }
         X2.restore(); }
+      // a mouse pointer (window.__cursor {x, y, down, a}, CSS px): an arrow, a ring as it clicks
+      const m=window.__cursor; if(m&&m.a>0){ X2.save(); X2.setTransform(s,0,0,s,0,0); X2.globalAlpha=m.a; X2.translate(m.x,m.y);
+        if(m.down){ X2.strokeStyle='rgba(255,240,200,.9)'; X2.lineWidth=2; X2.beginPath(); X2.arc(0,0,8+m.down*14,0,6.283); X2.globalAlpha=m.a*(1-m.down); X2.stroke(); X2.globalAlpha=m.a; }
+        X2.beginPath(); X2.moveTo(0,0); X2.lineTo(0,22); X2.lineTo(5.5,17); X2.lineTo(9.5,26); X2.lineTo(13,24.5); X2.lineTo(9,16); X2.lineTo(16,16); X2.closePath();
+        X2.fillStyle='#fff'; X2.strokeStyle='#111'; X2.lineWidth=1.5; X2.shadowColor='rgba(0,0,0,.5)'; X2.shadowBlur=4; X2.fill(); X2.shadowBlur=0; X2.stroke(); X2.restore(); }
       return out.toDataURL('image/jpeg',0.93).slice(23);
     };
   });

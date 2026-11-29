@@ -1168,6 +1168,32 @@ function moodStinger(at) {
   } catch (_) {}
 }
 
+// A mood change heard at audio time t: fades and the horn booked; returns when the new mood's first phrase starts.
+// (one rule for the game's watcher and the offline render, tools/trailer/music.html)
+function moodChangeAt(m, t) {
+  const key = musicKey(m);
+  let at;
+  if (m === 'peace' && _currentKey.startsWith('peace')) {
+    fadeOutPhrase(0.8, t); droneTo(t, 0, 0);
+    at = t + AGE_UP_FANFARE_S;
+  } else if (m === 'peace') {
+    // Leaving a fight settles: the combat phrase plays out (a booked one is
+    // dropped), the drone eases to peace level, and a bar of air follows.
+    const end = _phraseAt > t ? _phraseAt : _phraseAt + _phraseDur;
+    fadeOutPhrase(0.5, end);
+    if (_drone) droneTo(end, _drone.root, MUSIC_MOODS.peace.droneVol);
+    at = end + 4 * 60 / AGE_TUNES[musicAge()].bpm;
+  } else {
+    const bar = 4 * _phraseBeat;
+    // (the dragon's theme cuts in at once: no waiting out the bar)
+    at = m === 'dragon' ? t : _phraseAt + Math.max(0, Math.ceil((t - _phraseAt) / bar)) * bar;
+    if ((_currentKey.startsWith('peace') && (m === 'war' || m === 'danger')) || m === 'dragon') moodStinger(at);
+    fadeOutPhrase(0.2, at);
+  }
+  _currentKey = key;                               // pending: don't re-trigger before it lands
+  return at;
+}
+
 const _ambientClock = musicClock(at => playAmbientChord(at));
 const AGE_UP_FANFARE_S = 3.1;   // the 'victory' fanfare the age-up plays (js/logic.js)
 function startAmbientMusic() {
@@ -1186,29 +1212,9 @@ function startAmbientMusic() {
     if (gameOver) { fadeOutPhrase(0.25); stopDrone(0.4); return; }
     if (gamePaused || window.audioMuted || window.musicEnabled === false) return;
     if (netRole === null && document.hidden) return; // SP hidden tab: sim frozen, hold the music
-    let m = detectMusicMood(), key = musicKey(m);
-    if (key === _currentKey) return;
-    const t = audioCtx.currentTime + 0.05;
-    let at;
-    if (m === 'peace' && _currentKey.startsWith('peace')) {
-      fadeOutPhrase(0.8, t); droneTo(t, 0, 0);
-      at = t + AGE_UP_FANFARE_S;
-    } else if (m === 'peace') {
-      // Leaving a fight settles: the combat phrase plays out (a booked one is
-      // dropped), the drone eases to peace level, and a bar of air follows.
-      const end = _phraseAt > t ? _phraseAt : _phraseAt + _phraseDur;
-      fadeOutPhrase(0.5, end);
-      if (_drone) droneTo(end, _drone.root, MUSIC_MOODS.peace.droneVol);
-      at = end + 4 * 60 / AGE_TUNES[musicAge()].bpm;
-    } else {
-      const bar = 4 * _phraseBeat;
-      // (the dragon's theme cuts in at once: no waiting out the bar)
-      at = m === 'dragon' ? t : _phraseAt + Math.max(0, Math.ceil((t - _phraseAt) / bar)) * bar;
-      if ((_currentKey.startsWith('peace') && (m === 'war' || m === 'danger')) || m === 'dragon') moodStinger(at);
-      fadeOutPhrase(0.2, at);
-    }
-    _currentKey = key;                               // pending: don't re-trigger before it lands
-    _ambientClock.next = at;
+    const m = detectMusicMood();
+    if (musicKey(m) === _currentKey) return;
+    _ambientClock.next = moodChangeAt(m, audioCtx.currentTime + 0.05);
   }, 250);
 }
 

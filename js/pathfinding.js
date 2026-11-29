@@ -672,11 +672,45 @@ function crowdedAhead(e){
   }
   return false;
 }
+// Keep right (OFF until tested — WALKER_SIDESTEP; a sim rule: every peer must run the same value). Walkers meeting
+// head-on in one lane pass THROUGH each other, as in AoE2; with it on, each steps a tile to its own right for the pass
+// (a waypoint put ahead of its path, the leg restarted where it stands), so the two pass side by side. Judged from
+// positions alone each step — no new state; once a tile apart they're out of each other's lane and it stops.
+// true: every walker; a unit id: that unit alone (the oncoming one walks on — e.g. a steered character, the trailer's).
+let WALKER_SIDESTEP = false;
+const SIDESTEP_AHEAD = 1.6, SIDESTEP_LANE = 0.45;
+function sidestepOncoming(e){
+  const n = e.path[0]; let hx = n.x - e.x, hy = n.y - e.y; const hl = Math.sqrt(hx*hx + hy*hy);
+  if (hl < 1e-4) return; hx /= hl; hy /= hl;
+  const grid = targetableUnitGrid(), c = UNIT_GRID_CELL, R = SIDESTEP_AHEAD;
+  const gx0 = Math.max(0, ((e.x - R) / c) | 0), gx1 = Math.min(unitGridNX - 1, ((e.x + R) / c) | 0);
+  const gy0 = Math.max(0, ((e.y - R) / c) | 0), gy1 = Math.min(unitGridNY - 1, ((e.y + R) / c) | 0);
+  let meet = false;
+  for (let gx = gx0; gx <= gx1 && !meet; gx++) for (let gy = gy0; gy <= gy1 && !meet; gy++) {
+    const cell = grid[gx * unitGridNY + gy]; if (!cell) continue;
+    for (let i = 0; i < cell.length; i++) {
+      const u = cell[i]; if (u === e || !u.path.length || u.hp <= 0 || u.garrisonedIn) continue;
+      const rx = u.x - e.x, ry = u.y - e.y, along = rx*hx + ry*hy;
+      if (along <= 0 || along >= R || Math.abs(rx*hy - ry*hx) >= SIDESTEP_LANE) continue;   // not ahead in its lane
+      const m = u.path[0]; let ux = m.x - u.x, uy = m.y - u.y; const ul = Math.sqrt(ux*ux + uy*uy);
+      if (ul < 1e-4 || hx*ux + hy*uy > -0.5) continue;                                          // not coming at it
+      meet = true; break;
+    }
+  }
+  if (!meet) return;
+  // the tile ahead and to its right (right of the heading, the same hand for both: they part), if it can walk there
+  const tx = Math.round(e.x + hx - hy), ty = Math.round(e.y + hy + hx);
+  if ((tx === n.x && ty === n.y) || !walkable(tx, ty, e.id)) return;
+  _stepId = e.id;
+  if (!walkLineTiles(e.x, e.y, tx, ty, _stepVisit) || !walkLineTiles(tx, ty, n.x, n.y, _stepVisit)) return;
+  e.path.unshift({ x: tx, y: ty }); e.fromX = e.x; e.fromY = e.y; e.moveT = 0;
+}
 // (the step's points and tile visitor live at module scope: a fresh array and closure per walker per tick were the
 // battle's top allocation — 1000 units)
 let _stepPts = new Float64Array(16), _stepId = 0;
 const _stepVisit = (tx, ty) => walkable(tx, ty, _stepId);
 function stepUnitAlongPath(e, distPx, checkWalkable){
+  if(checkWalkable && e.path.length && (WALKER_SIDESTEP === true || WALKER_SIDESTEP === e.id)) sidestepOncoming(e);
   if(checkWalkable && e.path.length && crowdedAhead(e)) distPx *= 0.5;
   // Where this advance takes it, finishing legs on the way…
   const P=e.path; let pts=_stepPts, np=0; pts[np++]=e.x; pts[np++]=e.y;

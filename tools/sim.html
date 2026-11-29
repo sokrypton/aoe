@@ -18,6 +18,7 @@
     ticks: N                                 (default 60000)
     seed:  N                                 (optional — reproducible match)
     rollback: true                           (also run a determinism check)
+    sidestep: true                           (walkers keep right when they meet head-on: WALKER_SIDESTEP)
 -->
 <canvas id="game"></canvas>
 <script>
@@ -70,6 +71,7 @@ window.runSimulation = async function(opts){
     ticks: parseInt(opts.ticks || 40000, 10), // 40k @ 20tps = ~33 game-min (was 60k @ 30tps)
     seed: (opts.seed !== undefined && opts.seed !== null && opts.seed !== '') ? parseInt(opts.seed, 10) : null,
     rollback: opts.rollback === true || opts.rollback === '1' || opts.rollback === 1,
+    sidestep: opts.sidestep === true || opts.sidestep === '1',
     // bears default ON; 'bears=0'/false disables the wild-bear spawns so a
     // self-play match isn't skewed by one AI's villagers being mauled (lets us
     // read pure eco/wave behavior). Sim-only — the real game never sets this.
@@ -134,6 +136,7 @@ window.runSimulation = async function(opts){
     window.initAudio = () => {}; // a real AudioContext costs ~0.1s per match
     window.showMsg = () => {};
     window.updateUI = () => {};
+    WALKER_SIDESTEP = cfg.sidestep;
     DET.enabled = cfg.rollback; DET.strict = true; // Math.random-in-sim tripwire stays on
 
     // ---- instrumentation ----

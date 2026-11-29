@@ -537,17 +537,36 @@ gl_Position = projectionMatrix * mvPosition;`;
   // (14px tall, as thick as the pillar, team top), pillar face to pillar face. A gate has big end pillars
   // (28px; stone tops and merlons from Castle) and a door between them that
   // slides up with gateProgress. Links run into a tower's (narrower) shaft.
-  // The walls' inner lines, soft as the 2D wall art's strokes (not the black ink):
-  // a box's 12 edges, or — for a run or door butting into pillars — only its
-  // 4 edges ALONG `along` ('x'|'z'), never the end edges buried in a pillar face.
-  let softInk = null;
+  // The walls' inner lines, in the buildings' ink: a box's 12 edges, or — for a run or door butting into pillars — only
+  // its 4 edges ALONG `along` ('x'|'z'), never the end edges buried in a pillar face.
   function softEdges(g, x0, z0, x1, z1, y0, y1, along){
-    softInk = softInk || new THREE.LineBasicMaterial({ color: '#2b2118', transparent: true, opacity: 0.4 });
     const P = [], seg = (a, b) => P.push(...a, ...b);
     for (const y of [y0, y1]) for (const z of [z0, z1]) if (along !== 'z') seg([x0, y, z], [x1, y, z]);
     for (const y of [y0, y1]) for (const x of [x0, x1]) if (along !== 'x') seg([x, y, z0], [x, y, z1]);
     if (!along) for (const x of [x0, x1]) for (const z of [z0, z1]) seg([x, y0, z], [x, y1, z]);
-    const geo = own(new THREE.BufferGeometry()); geo.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.add(new THREE.LineSegments(geo, softInk));
+    const geo = own(new THREE.BufferGeometry()); geo.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.add(new THREE.LineSegments(geo, ink));
+  }
+  // Ink for a wall piece's boxes — its stretches and posts, one piece of masonry: each edge but where it lies on or
+  // inside another of them (the joins), so only the outward corners and rims are drawn, as creaseEdges for a solid. A
+  // stretch draws only its long edges (along: its ends lie in a post, a neighbour's stretch or the face it stops
+  // against); noInk: a box only the others are cut by (a fused post: its own solid inks itself). [x0, z0, x1, z1, y0, y1]
+  function boxInk(g, boxes){
+    const E = 1e-4, P = [], lo = [0, 4, 1], hi = [2, 5, 3];   // (x, y, z → the box's min / max)
+    const inside = (o, p) => [0, 1, 2].every(k => p[k] >= o[lo[k]] - E && p[k] <= o[hi[k]] + E);
+    boxes.forEach((b, i) => { if (b.noInk) return; const [x0, z0, x1, z1, y0, y1] = b, segs = [];
+      for (const y of [y0, y1]) for (const z of [z0, z1]) if (b.along !== 'z') segs.push([[x0, y, z], [x1, y, z]]);
+      for (const y of [y0, y1]) for (const x of [x0, x1]) if (b.along !== 'x') segs.push([[x, y, z0], [x, y, z1]]);
+      if (!b.along) for (const x of [x0, x1]) for (const z of [z0, z1]) segs.push([[x, y0, z], [x, y1, z]]);
+      for (const [a, c] of segs) {   // cut where it crosses another box's planes; keep the pieces outside every other box
+        const at = t => a.map((v, k) => v + (c[k] - v) * t), ts = [0, 1];
+        boxes.forEach((o, j) => { if (j !== i) for (let k = 0; k < 3; k++) { const d = c[k] - a[k]; if (Math.abs(d) > E) for (const v of [o[lo[k]], o[hi[k]]]) { const t = (v - a[k]) / d; if (t > 0 && t < 1) ts.push(t); } } });
+        ts.sort((p, q) => p - q);
+        for (let m = 0; m + 1 < ts.length; m++) { const t0 = ts[m], t1 = ts[m + 1]; if (t1 - t0 < 1e-6) continue;
+          if (!boxes.some((o, j) => j !== i && inside(o, at((t0 + t1) / 2)))) P.push(...at(t0), ...at(t1)); }
+      }
+    });
+    if (!P.length) return;
+    const geo = own(new THREE.BufferGeometry()); geo.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.add(new THREE.LineSegments(geo, ink));
   }
   // (ghostAt: the wall pieces, gate or tower being placed, where they fit — updateGhost. The standing walls see them as
   // the tiles' occupants, so they are drawn as they will be once it is built: the 2D's ghostOverlay, render-fx.js.)
@@ -666,6 +685,7 @@ gl_Position = projectionMatrix * mvPosition;`;
     const k = 1; // (full height: a site rises by its cut — constructionSite)
     const g = new THREE.Group(), body = stone ? '#cfc8b6|wall' : WOOD.L + '|stakes';
     const pw = (stone ? 9 : 7) / 32, T = pw, linkH = 14 / HPX * k; // links as thick as the pillars (drawWallLink thick = pw/2 px each side)
+    const inkBoxes = [], inkBox = (b, opt) => inkBoxes.push(Object.assign(b, opt));   // (boxInk: drawn once, the whole piece's)
     // Each stretch (wallArms): a slab with a team top. A lapped end has no end face: lying in the next piece's slab, its
     // top edge on that slab's walkway showed as a pale dashed line.
     for (let i = 0; i < arms.length; i += 7) {
@@ -673,17 +693,17 @@ gl_Position = projectionMatrix * mvPosition;`;
       const x0 = axis ? cx - T / 2 : cx + s0, x1 = axis ? cx + T / 2 : cx + s1, z0 = axis ? cz + s0 : cz - T / 2, z1 = axis ? cz + s1 : cz + T / 2;
       const slab = boxAt(g, topped(body, tc), x0, z0, x1, z1, 0, linkH, 'hull');
       slab.userData.arm = true;   // (a gate's selection outline leaves these out: updateSelection)
-      softEdges(g, x0, z0, x1, z1, 0, linkH, axis ? 'z' : 'x');
+      inkBox([x0, z0, x1, z1, 0, linkH], { along: axis ? 'z' : 'x' });
       if (nf0 || nf1) { const f = axis ? 4 : 0; slab.material = slab.material.slice(); if (nf0) slab.material[f + 1] = noFace; if (nf1) slab.material[f] = noFace; }
     }
     if (!gate) {
       for (let fy = e.y; fy < e.y + h && !arms.gatePost && !arms.bare; fy++) for (let fx = e.x; fx < e.x + w; fx++) {
         const pH = 22 / HPX * k, cx = fx + 0.5 + (arms.post ? arms.post[0] : 0), cz = fy + 0.5 + (arms.post ? arms.post[1] : 0);
         const post = boxAt(g, topped(body, tc), cx - pw / 2, cz - pw / 2, cx + pw / 2, cz + pw / 2, 0, pH, 'hull');
-        // (stone, joined: the post's faces and the slabs' are one wall — its soft edges start above them, as the 2D)
-        // (stone: no soft edge lines — the post and its walls are one piece of masonry; the bold outline and the light give its shape)
-        if (arms.turned) post.rotation.y = Math.PI / 4; else if (!stone) softEdges(g, cx - pw / 2, cz - pw / 2, cx + pw / 2, cz + pw / 2, 0, pH);
+        // (the post and its walls one piece of masonry: its edges inked only where they stand clear of them — boxInk)
+        if (arms.turned) post.rotation.y = Math.PI / 4; else inkBox([cx - pw / 2, cz - pw / 2, cx + pw / 2, cz + pw / 2, 0, pH]);
       }
+      boxInk(g, inkBoxes);
       addHulls(g, true); // union outlines: drawn first, the parts paint over them — a run's outline can't show through the pillar it butts into
       return { obj: g };
     }
@@ -693,9 +713,13 @@ gl_Position = projectionMatrix * mvPosition;`;
     const ends = dg === 1 ? [[e.x - 0.5, e.y + 1.5], [e.x + 1.5, e.y - 0.5]] : dg === 2 ? [[e.x - 0.5, e.y - 0.5], [e.x + 1.5, e.y + 1.5]]
       : [[e.x + 0.5, e.y + 0.5], alongZ ? [e.x + 0.5, e.y + n - 0.5] : [e.x + n - 0.5, e.y + 0.5]];
     for (const [cx, cz] of ends) {
+      if (stone && a >= 2 && !dg) {   // (Castle: the post rises into its merlons, one solid — the Castle's crenelFaces: no joint at their feet)
+        const mW = 0.12, b4 = [cx - P / 2, cz - P / 2, cx + P / 2, cz + P / 2];
+        const fc = crenelFaces(...b4, 0, pH, [[0, 0], [1, 0], [0, 1], [1, 1]].map(([mx, mz]) => [b4[0] + mW / 2 + mx * (P - mW), b4[1] + mW / 2 + mz * (P - mW)]), mW, 7 / HPX);
+        solid(g, ['#cfc8b6|wall', '#e0d8c6'], [...FACES.map(n => fc[n]), fc.bottom, ...(fc.deck ? [fc.deck] : [])], { depth: mW, top: 1 }); inkBox([...b4, 0, pH], { noInk: true }); continue; }
       const post = boxAt(g, topped(stone ? '#cfc8b6|wall' : WOOD.L + '|stakes', a >= 2 && stone ? '#b0b0a4' : tc), cx - P / 2, cz - P / 2, cx + P / 2, cz + P / 2, 0, pH, 'hull');
       if (dg) { post.rotation.y = Math.PI / 4; continue; }   // (square to its run)
-      if (!stone) softEdges(g, cx - P / 2, cz - P / 2, cx + P / 2, cz + P / 2, 0, pH);
+      inkBox([cx - P / 2, cz - P / 2, cx + P / 2, cz + P / 2, 0, pH]);
       if (stone && a >= 2) for (const [mx, mz] of [[0, 0], [1, 0], [0, 1], [1, 1]])
         boxAt(g, '#e0d8c6', cx - P / 2 + mx * (P - 0.1), cz - P / 2 + mz * (P - 0.1), cx - P / 2 + mx * (P - 0.1) + 0.1, cz - P / 2 + mz * (P - 0.1) + 0.1, pH, pH + 6 / HPX, 'hull');
     }
@@ -706,6 +730,7 @@ gl_Position = projectionMatrix * mvPosition;`;
       m.position.x = e.x + 0.5; m.position.z = e.y + 0.5; m.rotation.y = dg === 1 ? Math.PI / 4 : -Math.PI / 4; }
     else { boxAt(door, topped('#8b5a2b|stakes', '#a5723a'), dx0, dz0, dx1, dz1, 0, doorH, 'hull'); softEdges(door, dx0, dz0, dx1, dz1, 0, doorH, alongZ ? 'z' : 'x'); }
     door.userData.keepWhole = true; g.add(door);
+    boxInk(g, inkBoxes);
     addHulls(g, true); // union outlines: drawn first, the parts paint over them — a run's outline can't show through the pillar it butts into
     return { obj: g, door, doorOf: e.id };
   }
@@ -736,7 +761,46 @@ gl_Position = projectionMatrix * mvPosition;`;
     });
   }
   // Ink the silhouette + hard edges; round shapes (thresh 30°) only get rims.
-  const edgesOf = (geo, thresh = 20) => { let g = edgeCache.get(geo); if (!g) { g = new THREE.EdgesGeometry(geo, thresh); edgeCache.set(geo, g); } return g; };
+  // Ink for a solid: its OUTWARD creases only — a corner, a rim. A fold inward (a merlon's foot on its walk, a post into
+  // its wall) is one connected piece: no line; nor is a flat run. Corners are welded by distance (rounded keys split a
+  // point sitting on a rounding boundary), and every triangle edge is cut at the corners lying along it, so two faces
+  // that meet at a T-junction share edge pieces exactly. A piece only one face owns is a true open edge: inked.
+  function creaseEdges(geo, thresh = 20){
+    const pos = geo.attributes.position, idx = geo.index, n = idx ? idx.count : pos.count, cos = Math.cos(thresh * Math.PI / 180), E = 1e-5;
+    const pts = [], cells = new Map(), cellOf = v => Math.floor(v / 1e-3);
+    const weld = (x, y, z) => { const cx = cellOf(x), cy = cellOf(y), cz = cellOf(z);
+      for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (let k = -1; k <= 1; k++)
+        for (const r of cells.get((cx + i) + ',' + (cy + j) + ',' + (cz + k)) || []) if (pts[r].distanceToSquared(_wv.set(x, y, z)) < E * E) return r;
+      const r = pts.push(new THREE.Vector3(x, y, z)) - 1, c = cx + ',' + cy + ',' + cz; (cells.get(c) || cells.set(c, []).get(c)).push(r); return r; };
+    const _wv = new THREE.Vector3(), tris = [], tri = new THREE.Triangle();
+    for (let t = 0; t + 2 < n; t += 3) {
+      const v = [0, 1, 2].map(k => { const i = idx ? idx.getX(t + k) : t + k; return weld(pos.getX(i), pos.getY(i), pos.getZ(i)); });
+      if (v[0] === v[1] || v[1] === v[2] || v[0] === v[2]) continue;
+      const nr = tri.set(pts[v[0]], pts[v[1]], pts[v[2]]).getNormal(new THREE.Vector3()); if (nr.lengthSq() < 0.5) continue;
+      tris.push({ v, n: nr });
+    }
+    // every edge cut at the welded corners on it → pieces keyed by their two ends, each listing the faces that own it
+    const pieces = new Map(), d = new THREE.Vector3(), w = new THREE.Vector3();
+    for (const { v, n: nr } of tris) for (let k = 0; k < 3; k++) {
+      const a = v[k], b = v[(k + 1) % 3], o = pts[v[(k + 2) % 3]], A = pts[a], L = d.subVectors(pts[b], A).length(); d.divideScalar(L);
+      const on = [[0, a]];
+      for (let r = 0; r < pts.length; r++) { if (r === a || r === b) continue; w.subVectors(pts[r], A); const t = w.dot(d);
+        if (t > E && t < L - E && w.addScaledVector(d, -t).lengthSq() < E * E) on.push([t, r]); }
+      on.push([L, b]); on.sort((p, q) => p[0] - q[0]);
+      for (let m = 0; m + 1 < on.length; m++) { const p0 = on[m][1], p1 = on[m + 1][1], key = p0 < p1 ? p0 + '|' + p1 : p1 + '|' + p0;
+        (pieces.get(key) || pieces.set(key, { a: p0, b: p1, f: [] }).get(key)).f.push({ n: nr, o }); }
+    }
+    const out = [];
+    for (const { a, b, f } of pieces.values()) {
+      if (f.length >= 2) {
+        if (f[0].n.dot(f[1].n) > cos) continue;                                   // flat
+        if (w.subVectors(f[1].o, pts[a]).dot(f[0].n) > 1e-6) continue;            // a fold inward: connected
+      }
+      out.push(pts[a], pts[b]);
+    }
+    return new THREE.BufferGeometry().setFromPoints(out);
+  }
+  const edgesOf = (geo, thresh = 20) => { let g = edgeCache.get(geo); if (!g) { g = creaseEdges(geo, thresh); edgeCache.set(geo, g); } return g; };
   // The art's bold silhouette stroke (WebGL lines are 1px): an inverted hull —
   // the shape grown by HULL on every side, back faces only, in black. Built in
   // world units from the final scale, so any caller scale keeps the stroke even.
@@ -1082,11 +1146,16 @@ gl_Position = projectionMatrix * mvPosition;`;
   // inner edges' ink
   function solid(g, cols, faces, { T = 0.06, thresh, depth = T, top = null, line = ink } = {}){
     cols = [].concat(cols);
+    // Built near the origin and moved into place: at map coordinates float error left a wall's top unclipped at a corner
+    // (a second crown face over the first, flickering, its diagonal inked). A whole-tile shift keeps the values exact.
+    const ox = Math.floor(Math.min(...faces.flatMap(f => f.loop.map(p => p[0])))), oz = Math.floor(Math.min(...faces.flatMap(f => f.loop.map(p => p[2]))));
+    faces = faces.map(f => ({ ...f, loop: f.loop.map(p => [p[0] - ox, p[1], p[2] - oz]), holes: (f.holes || []).map(h => ({ ...h, at: [h.at[0] - ox, h.at[1], h.at[2] - oz] })) }));
     const ws = top == null ? null : { D: depth, top };
     const rims = [], m = new THREE.Mesh(solidGeo(faces, T, cols.length, true, rims, false, ws), cols.map(c => mat(c)).concat(interiorMat(cols[0])));
     const plain = solidGeo(faces, T, cols.length, false, [], false, ws);
-    m.add(new THREE.LineSegments(own(new THREE.EdgesGeometry(plain, thresh)), line));
+    m.add(new THREE.LineSegments(own(creaseEdges(plain, thresh)), line));
     if (rims.length) { const rl = new THREE.LineSegments(own(new THREE.BufferGeometry().setFromPoints(rims)), line); rl.userData.rims = true; m.add(rl); }
+    m.position.set(ox, 0, oz);
     m.userData.hullGeo = plain; m.userData.T = depth;
     m.userData.slab = jag => thickGeo(faces, depth, cols.length, jag, ws);                    // (a site's walls: real slabs)
     m.userData.slabRims = () => { const r = []; solidGeo(faces, depth, cols.length, true, r, true); return r; }; // (their openings' frames, back edge on the inner face)
@@ -1773,11 +1842,12 @@ gl_Position = projectionMatrix * mvPosition;`;
       const col = isP ? WOOD.L + '|planks' : '#cfc8b6|stone', H = (isP ? 32 : 40) / HPX, tc = teamColor(e.team);
       const box = [x + 0.28, z + 0.28, x + 0.72, z + 0.72];
       const f = boxFaces(...box, 0, H), sY = H - (isP ? 18 : 20) / HPX, sH = (isP ? 8 : 10) / HPX;
-      for (const n of FACES) f[n].holes.push(hole(n, box, 0.5, sY, 0.03, sH)); // arrow slits
-      solid(g, col, Object.values(f));
-      if (!isP && a >= 2) {
-        for (const [mx, mz] of [[0, 0], [1, 0], [0, 1], [1, 1]])
-          boxAt(g, '#e0d8c6', box[0] + mx * 0.32, box[1] + mz * 0.32, box[0] + mx * 0.32 + 0.12, box[1] + mz * 0.32 + 0.12, H, H + 7 / HPX);
+      const fuse = !isP && a >= 2, mW = 0.12;   // (Castle: the shaft rises into its merlons, one solid — the Castle's crenelFaces)
+      const fc = fuse ? crenelFaces(...box, 0, H, [[0, 0], [1, 0], [0, 1], [1, 1]].map(([mx, mz]) => [box[0] + mW / 2 + mx * 0.32, box[1] + mW / 2 + mz * 0.32]), mW, 7 / HPX) : f;
+      for (const n of FACES) fc[n].holes.push(hole(n, box, 0.5, sY, 0.03, sH)); // arrow slits
+      if (fuse) solid(g, [col, '#e0d8c6'], [...FACES.map(n => fc[n]), fc.bottom, ...(fc.deck ? [fc.deck] : [])], { depth: mW, top: 1 });
+      else solid(g, col, Object.values(f));
+      if (fuse) {
         if (e.complete) flag(g, x + 0.5, z + 0.5, H, null, tc);
       } else {
         const c0 = [x + 0.31, z + 0.31, x + 0.69, z + 0.69], cy = H + 4 / HPX;
@@ -1872,7 +1942,9 @@ gl_Position = projectionMatrix * mvPosition;`;
       const box = [x + q.b[0], z + q.b[1], x + q.b[2], z + q.b[3]], y0 = q.y0 / HPX;
       // (a curtain runs a little into the tower at each end: one piece with it, no seam where they meet)
       if (q.kind === 'wall') { const k = q.edge[0] === 'u' ? 1 : 0; box[k] -= 0.05; box[k + 2] += 0.05; }
-      if (q.kind === 'roof') { pyramid(piece(g), tc + '|shingles', ...box, y0, q.rise / HPX); continue; }
+      if (q.kind === 'roof') {   // (its base the crown's parapet inner face: the roof meets the merlons, neither through nor short of them)
+        const cr = CASTLE_PARTS.flat().find(p => p.kind === 'crown' && p.y1 === q.y0), rb = cr ? [x + cr.b[0] + mW, z + cr.b[1] + mW, x + cr.b[2] - mW, z + cr.b[3] - mW] : box;
+        pyramid(piece(g), tc + '|shingles', ...rb, y0, q.rise / HPX); continue; }
       const y1 = q.y1 / HPX, cren = q.kind === 'wall' || q.kind === 'crown';
       const f = cren ? crenelFaces(...box, y0, y1, castleMerlonSpots(q).map(([u, v]) => [x + u, z + v]), mW, mH) : boxFaces(...box, y0, y1);
       if (q.kind === 'shaft') for (const n of q.out) f[n].holes.push(hole(n, box, 0.5, 20 / HPX, 0.08, 10 / HPX));
@@ -5206,8 +5278,31 @@ gl_Position = projectionMatrix * mvPosition;`;
       warmCompile(g).then(() => { warmRender(g); done(); }, done);
     } catch (err) { /* a warm-up only */ }
   }
+  // Two towers side by side are joined by a stretch of wall, as the 2D (a wall runs into a tower and a gate draws its own
+  // to one; between two towers neither would): each draws the stretch to a tower east or south of it — bare, no post;
+  // stone only between two stone towers (towerLinkMat).
+  const towerLinks = new Map();   // tower id → { key, obj }
+  function towerLink(e){
+    const want = [];
+    if (e.complete) for (const [dx, dy] of [[1, 0], [0, 1]]) { const n = occupantAt(e.x + dx, e.y + dy);
+      if (n && n.id !== e.id && n.team === e.team && isTowerBtype(n.btype) && n.complete) want.push([dx, dy, n, towerLinkMat(e, n)]); }
+    const key = want.map(([dx, dy, n, m]) => dx + ',' + dy + ',' + m + ',' + ageOf(n)).join(';') + ':' + teamColor(e.team) + ':' + ageOf(e);
+    let rec = towerLinks.get(e.id);
+    if (rec && rec.key === key) return rec;
+    if (rec) { dropSolid(rec); towerLinks.delete(e.id); rec = null; }
+    if (!want.length) return null;
+    const g = new THREE.Group();
+    for (const [dx, , n, m] of want) {
+      const arms = [e.x + 0.5, e.y + 0.5, dx ? 0 : 1, pillarHalf(e), 1 - pillarHalf(n), 0, 0];
+      Object.assign(arms, { bare: true, turned: false, gatePost: false, dg: 0, post: null });
+      g.add(wallModel({ btype: m === 'wood' ? 'WALL' : 'SWALL', x: e.x, y: e.y, w: 1, h: 1, team: e.team, complete: true, hp: 1, maxHp: 1 }, arms).obj);
+    }
+    scene.add(g); rec = { obj: g, key }; towerLinks.set(e.id, rec); return rec;
+  }
   function refreshBuildings(){
-    const seen = new Set(), make = e => { if (isWallBtype(e.btype) || isGateBtype(e.btype)) refreshWall(e); else refreshModel(e); return solids.get(e.id); };
+    const seen = new Set(), make = e => { if (isWallBtype(e.btype) || isGateBtype(e.btype)) refreshWall(e); else refreshModel(e);
+      if (isTowerBtype(e.btype)) { const l = towerLink(e); if (l) l.obj.visible = true; }
+      return solids.get(e.id); };
     let far = null; const loading = bldLeft; BLD_MS = loading ? LOAD_MS : BLD_IDLE_MS; bldLeft = false;
     bldSpent = warmFrames > 0 || unrevealed ? -Infinity : 0;   // (unrevealed: the view opening behind the 2D — all in view at once)
     const near = [];
@@ -5228,6 +5323,8 @@ gl_Position = projectionMatrix * mvPosition;`;
     // Out of range: hidden, not dropped — the model is ready when the view comes back. Gone or unseen: dropped.
     for (const [id, w] of solids) if (!seen.has(id)) { const e = entitiesById.get(id);
       if (e && e.type === 'building' && e.hp > 0 && bldgVisible(e)) { if (w.obj) w.obj.visible = false; } else { dropSolid(w); solids.delete(id); } }
+    for (const [id, l] of towerLinks) if (!seen.has(id)) { const e = entitiesById.get(id);
+      if (e && e.type === 'building' && e.hp > 0 && bldgVisible(e)) l.obj.visible = false; else { dropSolid(l); towerLinks.delete(id); } }
     wallRuns();
   }
   // Where a unit faces: along its path, else toward its target, else the last way it faced. It shares the 2D
@@ -7084,15 +7181,17 @@ gl_Position = projectionMatrix * mvPosition;`;
     // As 2D (drawGhost, render-fx.js): the real piece, see-through in its own colours; no ground tint (it read as a
     // shadow) — a piece that can't go there is tinted red instead
     const t0 = pick(hoverXY.x, hoverXY.y).tile, b = BLDGS[placing];
+    // (the scenario editor places free of the ages, units blocking — the 2D's drawGhost and its own placement test alike)
+    const fits = (x, y) => canPlace(placing, x, y, myTeam, window.__editorMode, window.__editorMode);
     const fake = (x, y, w, h) => ({ id: -1, type: 'building', btype: placing, x, y, w, h, team: myTeam, complete: true, hp: b.hp, maxHp: b.hp, buildProgress: 0, buildTime: 200, gateProgress: 0 });
     let pieces, ok;
     if (isWallBtype(placing) && window.isDraggingWall && window.wallDragStart) {   // a run of wall: every tile, linked to each other and to the walls there
       const tiles = getWallElbowTiles(window.wallDragStart, window.wallDragCorner || window.wallDragEnd, window.wallDragEnd).slice(0, 256);
-      pieces = tiles.map((t, i) => ({ ...fake(t.x, t.y, 1, 1), id: -1 - i, ok: canPlace(placing, t.x, t.y, myTeam) })); ok = true;
+      pieces = tiles.map((t, i) => ({ ...fake(t.x, t.y, 1, 1), id: -1 - i, ok: fits(t.x, t.y) })); ok = true;
     } else {                                                             // one piece; a gate at the footprint it'd really take along the wall run (gateFootprint)
       let ox = t0.x, oy = t0.y, bw = b.w, bh = b.h;
       if (isGateBtype(placing)) { const fp = gateFootprint(t0.x, t0.y, (tx, ty) => gateBaseAt(tx, ty, placing, myTeam)); ox = fp.ox; oy = fp.oy; bw = fp.gw; bh = fp.gh; }
-      ok = canPlace(placing, t0.x, t0.y, myTeam);
+      ok = fits(t0.x, t0.y);
       pieces = [{ ...fake(ox, oy, bw, bh), ok }];
     }
     if (isWallBtype(placing) || isGateBtype(placing) || isTowerBtype(placing)) for (const p of pieces) if (ok && p.ok !== false) {
@@ -7113,10 +7212,11 @@ gl_Position = projectionMatrix * mvPosition;`;
         try { MODELS[placing](g, { ...p, x: 0, y: 0 }); } catch (err) { boxAt(g, '#ffffff', 0, 0, p.w, p.h, 0, 0.5); }
         g.position.set(p.x, 0, p.y); parts.push([g, ok]);
       }
-      // see-through in its own colours (2D: the art at 55%); outline shells hidden, a see-through part would show them
+      // see-through in its own colours (2D: the art at 55%); outline shells and the TC's under-deck shade sheets hidden — a
+      // see-through part would show the shells, and a shade made 70% opaque read as a black wall
       const RED = new THREE.Color('#ff3020'), level = standsLevel({ type: 'building', btype: placing }) ? { value: new THREE.Vector2(pieces[0].x + pieces[0].w / 2, pieces[0].y + pieces[0].h / 2) } : null;
       for (const [part, good] of parts) part.traverse(o => {
-        if (o.isMesh && HULL_MATS.has(o.material)) { o.visible = false; return; }
+        if (o.isMesh && (HULL_MATS.has(o.material) || o.material === tcShadeMat)) { o.visible = false; return; }
         if (!o.material) return;
         const own = m => { const c = m.clone(); c.onBeforeCompile = m.onBeforeCompile; c.customProgramCacheKey = m.customProgramCacheKey; c.transparent = true; c.opacity = o.isMesh ? 0.7 : 0.35;
           if (!good && c.color) c.color.lerp(RED, 0.65); return level ? levelMat(c, level) : c; };
