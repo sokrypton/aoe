@@ -3031,6 +3031,7 @@ function updateUnitCombat(e){
       // (only onto open ground: a carcass at the map edge or a wall put ring spots off the map / inside the wall)
       if(walkable(Math.round(sx),Math.round(sy),null,true))pressToContact(e, sx, sy, 0, 0.05); // (separation leaves it be: loop.js)
       if(e.carrying>=e.carryMax){
+        if(e.possessed)return;   // (steered: held till banked by hand, as at any resource)
         e.prevTask=null;
         e.task='return';
         return;
@@ -3453,6 +3454,7 @@ function updateUnit(e){
     if(e.task==='build'&&e.buildTarget){ updateVillagerBuild(e); return; }
     if(e.task==='return'){ updateVillagerDropoff(e); return; }
     if(e.carrying>=e.carryMax){
+      if(e.possessed)return;   // (steered: works on its own, but a full load waits in its arms till the player walks it to a drop and banks it — 'deposit')
       e.prevTask=e.task;e.task='return';return;
     }
     if(GATHER_TASKS[e.task]){

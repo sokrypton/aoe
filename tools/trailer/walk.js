@@ -1,71 +1,20 @@
 // Scene: a villager and its sheep in a forest glade, nothing else; the pointer clicks it and the camera flies in behind
-// it; a little way down the trail it glides into its eyes; out of the woods the walled town comes into view; in
-// through the gate on a tour — the army mustering to march, the Barracks, the Castle, the Market and its carts, the Mill,
-// the Town Center. An AI-vs-AI match fast-forwarded (FF ticks), the town walled, its crowd thickened (CROWD villagers
-// its AI puts to work, BUSTLE townsfolk the script walks about, trade carts heading out), an army drawn up; the glade a
-// grove planted outside the gate. → out/walk.mp4
-const L=require('./lib'), path=require('path');
-const FF=+(process.env.FF||36000), CROWD=+(process.env.CROWD||60), BUSTLE=+(process.env.BUSTLE||20), OUT_TILES=+(process.env.OUT_TILES||10);
-const CHASE=5, WALK=+(process.env.WALK||40), SPEED=+(process.env.SPEED||1.4);
+// it; a little way down the trail it glides into its eyes; out of the woods the walled town comes into view; in through
+// the east gate between the Castle and the army mustering to march, past the Market and the Mill's farms, to the Town
+// Center's plaza, then off to the woodline: it chops a load and carries it to the lumber camp. The town is laid out by hand (town.js: everyone at their job, no AI); the glade a grove planted
+// OUT_TILES outside the east gate. → out/walk.mp4
+const L=require('./lib'), path=require('path'), {buildTown}=require('./town');
+const OUT_TILES=+(process.env.OUT_TILES||13), WALK=+(process.env.WALK||40), SPEED=+(process.env.SPEED||4);
 (async()=>{ const {b,srv,p}=await L.open();
-  const S=await p.evaluate(({FF,CROWD})=>{
-    teamControllers[0]={type:'ai',difficulty:'hard'}; teamControllers[1]={type:'ai',difficulty:'hard'};
-    for(let i=0;i<FF;i++) update();
-    corpses=[];
-    const tc=entities.find(e=>e.btype==='TC'&&e.team===0&&e.hp>0), cx=tc.x+2, cy=tc.y+2;
-    let dx=MAP/2-cx, dy=MAP/2-cy; const dl=Math.hypot(dx,dy); dx/=dl; dy/=dl;
-    __fortify(0);
-    const isGate=e=>e.type==='building'&&e.team===0&&e.hp>0&&isGateBtype(e.btype);
-    const g=entities.filter(isGate).sort((a,b)=>((b.x-cx)*dx+(b.y-cy)*dy)-((a.x-cx)*dx+(a.y-cy)*dy)||a.id-b.id)[0];
-    const gc=centerOf(g), gx=Math.round(gc.x-0.5), gy=Math.round(gc.y-0.5);
-    // the gate's way out: along the larger axis from the Town Center (a gate in a side runs across it)
-    const ox=Math.abs(gx-cx)>Math.abs(gy-cy)?Math.sign(gx-cx):0, oy=ox?0:Math.sign(gy-cy), px=-oy, py=ox;
-    const free=(x,y)=>{ const t=map[y]&&map[y][x]; return t&&!t.occupied&&t.t!==TERRAIN.WATER&&t.t!==TERRAIN.FOREST&&!entities.some(e=>e.type==='unit'&&e.hp>0&&e.x===x&&e.y===y); };
-    const near=(x,y,r=6)=>{ for(let k=0;k<=r;k++) for(let yy=y-k;yy<=y+k;yy++) for(let xx=x-k;xx<=x+k;xx++) if(Math.max(Math.abs(xx-x),Math.abs(yy-y))===k&&free(xx,yy)) return [xx,yy]; return null; };
-    // the army, drawn up inside the wall beside the gate, in ranks facing out (possessed: the AI leaves it to the script)
-    const army=[], ax=Math.round(gx-ox*5+px*9), ay=Math.round(gy-oy*5+py*9);
-    [['knight',10],['militia',12],['spearman',10],['archer',10],['ram',2],['trebuchet',2]].forEach(([u,n],r)=>{ for(let i=0;i<n;i++){ const s=i-(n-1)/2,
-      at=near(Math.round(ax-ox*r*1.2+px*s*1.1),Math.round(ay-oy*r*1.2+py*s*1.1),2); if(!at) continue; const e=createUnit(u,at[0],at[1],0); if(e){ e.possessed=true; army.push(e.id); } } });
-    // the town's own crowd: villagers on free ground round the Town Center, then a while for the AI to set them working
-    for(let n=0,r=3;r<16&&n<CROWD;r++) for(let y=cy-r;y<=cy+r&&n<CROWD;y++) for(let x=cx-r;x<=cx+r&&n<CROWD;x++)
-      if(Math.max(Math.abs(x-cx),Math.abs(y-cy))===r&&map[y]&&map[y][x]&&map[y][x].t===TERRAIN.GRASS&&free(x,y)){ createUnit('villager',x,y,0); n++; }
-    for(let i=0;i<TPS*30;i++) update();
-    return {tc:{x:cx,y:cy}, gate:{x:gx,y:gy,ox,oy,px,py}, army,
-      mk:(entities.find(e=>e.btype==='MARKET'&&e.team===1&&e.complete&&e.hp>0)||{}).id, age:teamAge[0]};
-  }, {FF,CROWD});
+  const T=await buildTown(p), C=T.C;
+  await p.evaluate(()=>{ for(let i=0;i<TPS*8;i++) update(); });   // (8 s: everyone at work, the first trained out)
+  const S={ tc:{x:C-1,y:C+1}, gate:{x:T.gates.e.x,y:T.gates.e.y,ox:1,oy:0,px:0,py:1} };
+  await p.evaluate(()=>{ window.__bust=()=>{}; });
   const G=S.gate;
-  // the tour inside: the army's flank, then the town's sights, nearest first; each a free tile by it
-  const tour=await p.evaluate(S=>{ const G=S.gate, free=(x,y)=>{ const t=map[y]&&map[y][x]; return t&&!t.occupied&&t.t!==TERRAIN.WATER&&t.t!==TERRAIN.FOREST; };
-    const near=(x,y,r=6)=>{ for(let k=0;k<=r;k++) for(let yy=y-k;yy<=y+k;yy++) for(let xx=x-k;xx<=x+k;xx++) if(Math.max(Math.abs(xx-x),Math.abs(yy-y))===k&&free(xx,yy)) return {x:xx,y:yy}; return null; };
-    const sights=['BARRACKS','CASTLE','MARKET','MILL'].map(bt=>entities.filter(e=>e.btype===bt&&e.team===0&&e.complete&&e.hp>0).sort((a,b)=>Math.hypot(a.x-S.tc.x,a.y-S.tc.y)-Math.hypot(b.x-S.tc.x,b.y-S.tc.y))[0]).filter(Boolean);
-    const out=[{x:G.x-G.ox*3-G.px*3,y:G.y-G.oy*3-G.py*3}]; let at=out[0];
-    while(sights.length){ sights.sort((a,b)=>Math.hypot(centerOf(a).x-at.x,centerOf(a).y-at.y)-Math.hypot(centerOf(b).x-at.x,centerOf(b).y-at.y)); const e=sights.shift(), c=centerOf(e);
-      const q=near(Math.round(c.x+(at.x-c.x)*0.35),Math.round(c.y+(at.y-c.y)*0.35)); if(q){ out.push(q); at=q; } }
-    // the walk ends at a farm whose crop goes to the Town Center (its nearest food drop: not a Mill), the one nearest it
-    const tcE=entities.find(e=>e.btype==='TC'&&e.team===0&&e.hp>0);
-    const farm=entities.filter(e=>e.btype==='FARM'&&e.team===0&&e.complete&&e.hp>0&&!e.exhausted&&nearestDrop({...centerOf(e),team:0},'food')===tcE)
-      .sort((a,b)=>Math.hypot(centerOf(a).x-S.tc.x,centerOf(a).y-S.tc.y)-Math.hypot(centerOf(b).x-S.tc.x,centerOf(b).y-S.tc.y)||a.id-b.id)[0];
-    return {pts:out, farm:farm&&farm.id, fx:farm&&Math.round(centerOf(farm).x), fy:farm&&Math.round(centerOf(farm).y)}; }, S);
-  // the bustle (townsfolk the script keeps walking about the tour's streets) and the trade carts (out to the enemy's
-  // market, one every few seconds)
-  await p.evaluate(({S,tour,n})=>{ const pts=[]; for(const q of tour.pts) for(let dy=-4;dy<=4;dy++) for(let dx=-4;dx<=4;dx++){ const x=q.x+dx, y=q.y+dy, t=map[y]&&map[y][x];
-      if(t&&!t.occupied&&t.t!==TERRAIN.WATER&&t.t!==TERRAIN.FOREST&&Math.max(Math.abs(dx),Math.abs(dy))>=2&&!pts.some(p=>p.x===x&&p.y===y)) pts.push({x,y}); }   // (off the walker's own line)
-    let seed=7; window.__brnd=()=>{ seed=(seed*16807)%2147483647; return seed/2147483647; };
-    const mv=(u,q,tid=null)=>withCommandContext(0,[u.id],()=>execUnitCommand({kind:'command',unitIds:[u.id],tileX:q.x,tileY:q.y,targetId:tid,buildTargetId:null,followId:null}));
-    window.__bustle=[]; for(let i=0;i<n&&pts.length;i++){ const q=pts[Math.floor(__brnd()*pts.length)]; if(entities.some(e=>e.type==='unit'&&e.x===q.x&&e.y===q.y)) continue;
-      const u=createUnit('villager',q.x,q.y,0); if(u){ u.possessed=true; __bustle.push(u.id); } }
-    const home=entities.find(e=>e.btype==='MARKET'&&e.team===0&&e.complete&&e.hp>0), carts=[];
-    if(S.mk&&home) for(let i=0;i<8;i++){ const c=centerOf(home), u=createUnit('tradecart',Math.round(c.x)+(i%4)-1,Math.round(c.y)+2+(i>>2),0); if(u) carts.push(u.id); }
-    let f=0; window.__bust=()=>{ f++; if(window.__noTools) __noTools();
-      for(const id of __bustle){ const u=entitiesById.get(id); if(!u||u.hp<=0||(u.path&&u.path.length)||__brnd()>0.08) continue; mv(u,pts[Math.floor(__brnd()*pts.length)]); }
-      if(f%120===1&&carts.length){ const u=entitiesById.get(carts.shift()), m=entitiesById.get(S.mk); if(u&&m) mv(u,{x:m.x,y:m.y},m.id); } };
-    for(let i=0;i<TPS*12;i++){ if(i%2===0) __bust(); update(); } }, {S,tour,n:BUSTLE});
-  // the glade: a grove planted OUT_TILES outside the gate, a clearing in its middle, a trail through it to the gate; in it
-  // a villager and its sheep (anyone else about sent home)
   const glade=await p.evaluate(({S,OUT})=>{ const G=S.gate, gx=G.x+G.ox*OUT, gy=G.y+G.oy*OUT; let seed=11; const rnd=()=>{ seed=(seed*16807)%2147483647; return seed/2147483647; };
     for(let y=gy-10;y<=gy+10;y++) for(let x=gx-10;x<=gx+10;x++){ const t=map[y]&&map[y][x]; if(!t||t.occupied||t.t===TERRAIN.WATER) continue;
       const d=Math.hypot(x-gx,y-gy), along=(x-G.x)*G.ox+(y-G.y)*G.oy, side=Math.abs((x-G.x)*G.px+(y-G.y)*G.py);
-      const trail=side<=1&&along>=1&&along<=OUT, clearing=d<2.6, edge=d>9.5-rnd()*1.5;
+      const trail=side<=2&&along>=1&&along<=OUT, clearing=d<5, edge=d>9.5-rnd()*1.5;
       if(trail||clearing||edge){ if(t.t===TERRAIN.FOREST&&(trail||clearing)) map[y][x]={t:TERRAIN.GRASS,res:0,occupied:null}; continue; }
       if(t.t===TERRAIN.GRASS&&rnd()<0.9) map[y][x]={t:TERRAIN.FOREST,res:100,occupied:null}; }
     passabilityChangedAt(gx-10,gy-10,21,21);
@@ -73,50 +22,73 @@ const CHASE=5, WALK=+(process.env.WALK||40), SPEED=+(process.env.SPEED||1.4);
     for(const e of entities) if(e.type==='unit'&&e.hp>0&&!e.garrisonedIn&&Math.hypot(e.x-gx,e.y-gy)<11){ e.x=home.x; e.y=home.y; e.fromX=e.x; e.fromY=e.y; e.moveT=0; e.path=[]; e.task=null; e.target=null; }
     // (no Wheelbarrow or Heavy Plow in this town: the crop's reaped by hand with a sickle and carried in the arms)
     window.__noTools=()=>{ teamTechs[0]&=~((1<<UPGRADE_BITS.wheelbarrow)|(1<<UPGRADE_BITS.heavy_plow)); }; __noTools();
-    const h=createUnit('villager',gx,gy,0); h.possessed=true;
+    const h=createUnit('villager',gx,gy,0); h.possessed=true; h.dir=spriteDir(-G.ox,-G.oy); if(typeof setFacingFromDir==='function') setFacingFromDir(h,h.dir);   // (facing the town)
     const sheep=[[1,1],[-1,1],[1,-1]].map(([a,b])=>createUnit('sheep',gx+a,gy+b,0)).filter(Boolean);
     return {x:gx,y:gy,hero:h.id,sheep:sheep.map(s=>s.id)}; }, {S,OUT:OUT_TILES});
-  // the walk: down the trail, through the gate, straight in with one gentle bend away from the army's side, on to the
-  // Town Center (few turns: the view follows the walk)
-  const route=[{x:G.x+G.ox*3,y:G.y+G.oy*3},{x:G.x,y:G.y},{x:G.x-G.ox*5-G.px*2,y:G.y-G.oy*5-G.py*2},
-    {x:Math.round(S.tc.x+(G.x-S.tc.x)*0.25-G.px*3),y:Math.round(S.tc.y+(G.y-S.tc.y)*0.25-G.py*3)}];   // (by the Town Center's corner)
-  console.log('setup', JSON.stringify({age:S.age, gate:G, glade, army:S.army.length, route, farm:tour.farm}));
+  // the walk: down the trail, through the gate, along the street between the Castle (right) and the army (left), past
+  // the Market's corner, to the Town Center's open front (few turns: the view follows the walk)
+  const route=[{x:G.x+3,y:G.y},{x:G.x,y:G.y},{x:C+9,y:C},{x:C+4,y:C-1},{x:C+2,y:C}];
+  console.log('setup', JSON.stringify({town:T.n, gate:G, glade, route}));
   await p.evaluate(gl=>{ setGameSpeed(1); ZOOM=1.4; jumpCameraToTile(gl.x,gl.y); selected=[]; toggleView3D(); }, glade);
   await p.waitForFunction(()=>povWorld(),null,{timeout:60000});
   const yawOut=Math.atan2(G.oy,G.ox)+Math.PI;      // (the camera on the town's side, looking out at the woods: the town behind it)
   const {shoot,settle}=await L.startCapture(p, path.join(L.OUT,'frames-walk'));
   await settle(30);
   const hero=glade.hero, mvHero=q=>p.evaluate(({id,q})=>withCommandContext(0,[id],()=>execUnitCommand({kind:'command',unitIds:[id],tileX:q.x,tileY:q.y,targetId:null,buildTargetId:null,followId:null})),{id:hero,q});
-  // ---- Shot 1: the glade, just the villager, its sheep and the trees; the pointer drifts in and clicks it (3.6 s) ----
-  for(let i=0;i<L.FPS*3.6;i++){ const t=i/L.FPS;
-    await p.evaluate(({t,gl,yawOut})=>{ __bust(); window.__card=t<0.6?{black:1-t/0.6,a:0}:null;
-      jumpCameraToTile(gl.x,gl.y); __pov3dCam.set({mode:'orbit', yaw:yawOut-0.35+t*0.05, pitch:0.5, dist:5.5-t*0.2});
-      const k=Math.min(1,t/1.8), e=k*k*(3-2*k), x0=innerWidth*0.82, y0=innerHeight*0.86, hx=innerWidth/2, hy=innerHeight/2-30;
-      const m={x:x0+(hx-x0)*e, y:y0+(hy-y0)*e, a:t>3.1?Math.max(0,1-(t-3.1)/0.4):1, down:0};
-      if(t>=2.1){ m.down=Math.min(1,(t-2.1)/0.4); if(!selected.length) selected=[entitiesById.get(gl.hero)]; }
-      window.__cursor=m; }, {t,gl:glade,yawOut});
+  // ---- Shot 1: the glade, just the villager (facing the town), its sheep and the trees; the eye button (the game's own,
+  // grabbed off the page before the shot with her selected — the interface coming up mid-shot nudged the layout) is up
+  // in the corner, and the pointer drifts to it and clicks: the camera glides in behind her ----
+  await p.evaluate(id=>{ selected=[entitiesById.get(id)]; updateUI(); }, hero);
+  for(let i=0;i<10;i++) await p.evaluate(()=>window.__vclock.step(33));
+  const eyeBtn=await L.grabOverlay(p,'#eye-btn');
+  if(eyeBtn) await p.evaluate(o=>{ const img=new Image(); img.src=o.src; window.__overlays=[{img,x:o.x,y:o.y,w:o.w,h:o.h,a:1,press:0}]; }, eyeBtn);
+  for(let i=0;i<L.FPS*3;i++){ const t=i/L.FPS;
+    await p.evaluate(({t,gl,yawOut,eb,id,sp})=>{
+      if(!window.__eyed){ jumpCameraToTile(gl.x,gl.y); __pov3dCam.set({mode:'orbit', yaw:yawOut-0.35+t*0.05, pitch:0.5, dist:5.5-t*0.2}); }
+      const sm=v=>{ v=Math.max(0,Math.min(1,v)); return v*v*(3-2*v); }, x0=innerWidth*0.55, y0=innerHeight*0.6, bx=eb?eb.x+eb.w/2:x0, by=eb?eb.y+eb.h/2:y0, e=sm((t-0.4)/1.4);
+      const m={x:x0+(bx-x0)*e, y:y0+(by-y0)*e, a:t>2.6?Math.max(0,1-(t-2.6)/0.4):1, down:0};
+      // (the click: in behind her first — into her eyes nearing the gate)
+      const o=window.__overlays[0]; if(o) o.press=t>=1.9&&t<2.25?Math.sin((t-1.9)/0.35*Math.PI):0;
+      if(t>=1.9){ m.down=Math.min(1,(t-1.9)/0.4); if(!window.__eyed){ window.__eyed=true; setGameSpeed(sp); eyeBtnClick(); __pov3dCam.set({chaseK:0.7, blend:2200, yawEye:Math.PI}); } }
+      window.__cursor=m; }, {t,gl:glade,yawOut,eb:eyeBtn,id:hero,sp:SPEED});
     await shoot(); }
-  // ---- Shot 2: the camera flies in behind it (the game's chase view) as it sets off down the trail (CHASE s) ----
-  // (a steered character faces where the view looks: turned down the trail first, or it walks to town facing the woods)
-  await p.evaluate(({id,sp,G})=>{ window.__cursor=null; WALKER_SIDESTEP=id; setGameSpeed(sp); povOpen(id); __pov3dCam.set({yawEye:Math.atan2(-G.oy,-G.ox)}); }, {id:hero,sp:SPEED,G});   // (it keeps right of whoever comes at it: js/pathfinding.js)
+  await p.evaluate(()=>{ window.__cursor=null; window.__overlays=[]; });
   let leg=0; await mvHero(route[0]);
-  const wheel=()=>p.evaluate(()=>window.__glc.dispatchEvent(new WheelEvent('wheel',{deltaY:-100,cancelable:true})));
-  for(let k=0;k<14;k++) await wheel();                                  // (the chase camera in close behind it)
-  let end=null; const n0=L.FPS*CHASE, CAP=L.FPS*(CHASE+WALK);
+  // after the town: off to the woodline by the south lumber camp — driven as a player drives a steered villager (no
+  // automatic work while steered): the chop order at the tree, Space held for stroke after stroke, Space let go with its
+  // arms full, a walk to the camp, Space beside it to throw the load on the pile
+  const {tree,camp}=await p.evaluate(C=>{ let best=null; for(let y=C+3;y<=C+13;y++) for(let x=C-16;x<=C-6;x++){ const t=map[y][x]; if(t.t!==TERRAIN.FOREST) continue;
+      const d=Math.hypot(x-(C-9),y-(C+8)); if(!best||d<best.d) best={x,y,d}; }
+    const lc=entities.filter(e=>e.btype==='LCAMP'&&e.team===0).sort((a,b)=>Math.hypot(a.x-best.x,a.y-best.y)-Math.hypot(b.x-best.x,b.y-best.y))[0];
+    return {tree:best, camp:lc&&{id:lc.id,x:lc.x,y:lc.y}}; }, C);
+  const space=(down)=>p.evaluate(d=>window.dispatchEvent(new KeyboardEvent(d?'keydown':'keyup',{key:' '})), down);
+  let phase='walk', end=null, at=0; const CAP=L.FPS*(WALK+40);
   for(let i=0;i<CAP&&(end==null||i<end);i++){ const t=i/L.FPS;
-    // ---- Shot 3: scrolling in past the chase camera's nearest glides it into its eyes (the game's own controls) ----
-    if(i>=n0&&i%2===0&&(await p.evaluate(()=>__pov3dCam.get().mode))!=='eye') await wheel();
-    const st=await p.evaluate(({id,q})=>{ __bust(); const h=entitiesById.get(id), c=__pov3dCam.get();
-      // the view turns with the walk, slowly, toward a point a few tiles on (a path zigzags tile by tile)
-      const P=h.path||[], a=P.length?P[Math.min(3,P.length-1)]:null, f=a&&(a.x!==h.x||a.y!==h.y)?Math.atan2(a.y-h.y,a.x-h.x):null;
-      if(f!=null){ let d=f-c.yawEye; d=Math.atan2(Math.sin(d),Math.cos(d)); __pov3dCam.set({yawEye:c.yawEye+d*0.03}); }
-      if(c.mode==='eye') __pov3dCam.set({fpPitch:c.fpPitch+(-0.12-c.fpPitch)*0.05});
-      window.__card=null;
-      return {near:Math.hypot(h.x-q.x,h.y-q.y)<1.6||!P.length, mode:c.mode}; }, {id:hero,q:route[leg]});
-    if(st.near){ if(leg<route.length-1){ leg++; await mvHero(route[leg]); } else if(end==null) end=i+L.FPS*2; }
-    const fade=end!=null?1-(end-i)/(L.FPS*1.5):(CAP-i)<L.FPS*1.5?1-(CAP-i)/(L.FPS*1.5):0;
-    if(fade>0) await p.evaluate(k=>{ window.__card={black:Math.min(1,k),a:0}; }, fade);
-    if(i%L.FPS===0) console.log(t.toFixed(0), leg, st.mode);
+    const st=await p.evaluate(({id,q,G,camp,phase})=>{ const h=entitiesById.get(id), c=__pov3dCam.get();
+      // ---- Shot 3: nearing the gate, the glide into its eyes ----
+      if(c.mode!=='eye'&&Math.hypot(h.x-G.x,h.y-G.y)<2.5) __pov3dCam.set({eye:true, blend:1800});
+      // the view turns with the walk, slowly, toward a point a few tiles on (a path zigzags tile by tile); at work, to the
+      // tree; nearing the camp with the load, and after, to the camp
+      const P=h.path||[], toCamp=camp&&(phase==='haul'||phase==='throw'||phase==='landed')&&Math.hypot(camp.x-h.x,camp.y-h.y)<2.6;
+      const a=toCamp?{x:camp.x,y:camp.y}:P.length?P[Math.min(3,P.length-1)]:(h.task==='chop'&&h.gatherX>=0?{x:h.gatherX,y:h.gatherY}:null);
+      const f=a&&(a.x!==h.x||a.y!==h.y)?Math.atan2(a.y-h.y,a.x-h.x):null;
+      if(f!=null){ let d=f-c.yawEye; d=Math.atan2(Math.sin(d),Math.cos(d)); __pov3dCam.set({yawEye:c.yawEye+d*(toCamp?0.15:0.05)}); }
+      if(c.mode==='eye') __pov3dCam.set({fpPitch:c.fpPitch+((!P.length&&h.task==='chop'?-0.3:-0.12)-c.fpPitch)*0.05});
+      return {near:Math.hypot(h.x-q.x,h.y-q.y)<1.6||!P.length, mode:c.mode, task:h.task, carrying:h.carrying, max:h.carryMax,
+        atTree:h.task==='chop'&&!P.length&&h.gatherX>=0&&atGatherTile(h,h.gatherX,h.gatherY), atCamp:!!camp&&!P.length&&edgeDistToBuilding(h.x,h.y,entitiesById.get(camp.id))<=1.2}; }, {id:hero,q:route[leg],G,camp,phase});
+    if(phase==='walk'&&st.near){ if(leg<route.length-1){ leg++; await mvHero(route[leg]); } else { phase='chop'; await mvHero(tree); } }
+    // at work on its own (the game's gathering); arms full, it waits — walked to the camp's far side (off the woodcutters' lane)
+    else if(phase==='chop'&&st.carrying>=st.max-0.01){ phase='haul';
+      const to=await p.evaluate(({camp,id})=>{ const h=entitiesById.get(id); let best=null;
+        for(let y=camp.y-1;y<=camp.y+1;y++) for(let x=camp.x-1;x<=camp.x+1;x++){ const t=map[y]&&map[y][x]; if(!t||t.occupied||t.t===TERRAIN.FOREST) continue; const d=-Math.hypot(x-h.x,y-h.y); if(!best||d<best.d) best={x,y,d}; }
+        return best; }, {camp,id:hero});
+      await mvHero(to); }
+    // the drop-off, made a moment of: the game eased to normal speed beside the camp, Space — the load thrown on the pile
+    // — and it stays, looking at the pile while the logs land
+    else if(phase==='haul'&&st.atCamp){ phase='throw'; at=i; await p.evaluate(()=>setGameSpeed(1)); }
+    else if(phase==='throw'&&i-at===Math.round(L.FPS*0.5)){ await space(true); await space(false); }
+    else if(phase==='throw'&&st.carrying===0&&end==null){ phase='landed'; end=i+Math.round(L.FPS*5); }   // (long enough for the next woodcutter's throw too)
+    if(i%L.FPS===0) console.log(t.toFixed(0), phase, st.mode, st.task, (st.carrying||0).toFixed(1));
     await shoot(); }
   console.log('legs', leg+1, '/', route.length);
   await b.close(); srv.close();

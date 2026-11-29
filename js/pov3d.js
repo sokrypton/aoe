@@ -2002,7 +2002,7 @@ gl_Position = projectionMatrix * mvPosition;`;
             for (int i = 0; i < 8; i++) {
               vec4 h = uHits[i];
               if (distance(ip.xz, h.xy) < 0.4 && h.z < 2.0) {
-                float amp = ${crown ? '0.1 * exp(-h.z * 2.4) * sin(h.z * 18.0 - 0.8)' : '0.07 * exp(-h.z * 3.2) * sin(h.z * 26.0)'};
+                float amp = ${crown ? '0.1 * exp(-h.z * 2.4) * sin(h.z * 18.0 - 0.8)' : '0.11 * exp(-h.z * 3.2) * sin(h.z * 26.0)'};
                 W += vec3(cos(h.w), 0.0, sin(h.w)) * amp;
               }
             }
@@ -2206,16 +2206,24 @@ gl_Position = projectionMatrix * mvPosition;`;
   // Villagers chopping near the camera drive the trees they hit: the blow lands
   // when their 2D work swing does (render-units: phRaw = aTick·0.055 + id·0.37,
   // the strike ending as it wraps), so the shake and chips match the axe.
-  const lastPh = new Map(), chips = [];
+  // (the 8 shaken: the nearest the camera, the one followed first — in entity order a busy woodline's first 8 took
+  // them and the rest, the player's own included, chopped trees that never stirred; chips for every one in range)
+  const lastPh = new Map(), chips = [], _choppers = [];
   function updateTreeHits(){
-    const H = treeHits.value; let n = 0;
+    const H = treeHits.value, C = _choppers; C.length = 0;
     for (const e of entities) {
-      if (n >= 8 || e.type !== 'unit' || e.utype !== 'villager' || e.task !== 'chop' || e.path.length || !(e.gatherX >= 0) || hasUpgrade(e.team, 'bow_saw')) continue;
-      if ((e.x - camAt.x) ** 2 + (e.y - camAt.y) ** 2 > 400 || !atGatherTile(e, e.gatherX, e.gatherY)) continue;
+      if (e.type !== 'unit' || e.utype !== 'villager' || e.task !== 'chop' || e.path.length || !(e.gatherX >= 0) || e.carrying >= e.carryMax || hasUpgrade(e.team, 'bow_saw')) continue;   // (full: done chopping)
+      const d2 = (e.x - camAt.x) ** 2 + (e.y - camAt.y) ** 2;
+      if (d2 > 400 || !atGatherTile(e, e.gatherX, e.gatherY)) continue;
+      C.push([e.id === followId ? -1 : d2, e]);
+    }
+    C.sort((a, b) => a[0] - b[0] || a[1].id - b[1].id);
+    let n = 0;
+    for (const [, e] of C) {
       const ph = workPhase(e, 'chop'), tx = e.gatherX + 0.5, tz = e.gatherY + 0.5;          // the 3D chop's own cycle: the blow lands as it wraps
       const ang = Math.atan2(tz - (e.y + 0.5), tx - (e.x + 0.5));
-      H[n++].set(tx, tz, ph / VIL_RATE.chop / 30, ang);                                // seconds since the blow
-      if (lastPh.has(e.id) && ph < lastPh.get(e.id)) chipBurst(tx - Math.cos(ang) * 0.12, 0.3, tz - Math.sin(ang) * 0.12, ang);
+      if (n < 8) H[n++].set(tx, tz, ph / VIL_RATE.chop / 30, ang);                     // seconds since the blow
+      if (lastPh.has(e.id) && ph < lastPh.get(e.id)) chipBurst(tx - Math.cos(ang) * 0.12, CHIP_AT, tz - Math.sin(ang) * 0.12, ang);
       lastPh.set(e.id, ph);
     }
     for (; n < 8; n++) H[n].set(1e6, 1e6, 9, 0);
@@ -2245,11 +2253,14 @@ gl_Position = projectionMatrix * mvPosition;`;
     mesh.count = n; sendInst(mesh, n); sendFirst(A, n);
   }
   const bitCols = new Map(), bitCol = c => { let k = bitCols.get(c); if (!k) bitCols.set(c, k = new THREE.Color(c)); return k; };
-  function chipBurst(x, y, z, ang){ // a few wood chips thrown back off the bark, falling and fading
+  // Wood chips off the bark where the axe bites (CHIP_AT: the blow's height), thrown out to either side and up — not
+  // straight back at the chopper, past the eye — falling and fading. Cosmetic (Math.random: never the sim).
+  const CHIP_AT = 0.38;
+  function chipBurst(x, y, z, ang){
     if (!seenAt(x, z)) return;
-    for (let i = 0; i < 5; i++) {
-      const sp = 0.5 + Math.random() * 0.4, a2 = ang + Math.PI + (Math.random() - 0.5) * 1.6;
-      chips.push({ p: new THREE.Vector3(x, y, z), s: new THREE.Vector3(0.02, 0.014, 0.026), col: bitCol(i % 2 ? '#d8b98a' : '#b88a52'), rx: 0, rz: 0, v: new THREE.Vector3(Math.cos(a2) * sp, 0.6 + Math.random() * 0.5, Math.sin(a2) * sp), age: 0 });
+    for (let i = 0; i < 9; i++) {
+      const sp = 0.45 + Math.random() * 0.5, a2 = ang + Math.PI + (i % 2 ? 1 : -1) * (1.15 + Math.random() * 0.7), big = 1 + Math.random() * 0.5;   // (out to the sides: from its own eyes they flick past, not into the lens)
+      chips.push({ p: new THREE.Vector3(x, y, z), s: new THREE.Vector3(0.018 * big, 0.01 * big, 0.024 * big), col: bitCol(i % 2 ? '#d8b98a' : '#b88a52'), rx: 0, rz: 0, v: new THREE.Vector3(Math.cos(a2) * sp, 0.6 + Math.random() * 0.5, Math.sin(a2) * sp), age: 0 });
     }
   }
   function updateChips(dt){
@@ -2260,8 +2271,53 @@ gl_Position = projectionMatrix * mvPosition;`;
     }
     if (chips.length || chipMesh) bitsDraw(chipMesh = chipMesh || bitsMesh(unitBox, new THREE.MeshLambertMaterial({ polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }), 400), chips);
   }
+  // Score popups for the villager you steer: "+1 wood" off each stroke that lands, "+10 wood" off the camp when the load
+  // is banked — rising and fading, read from its load as the sim counts it. Viewer-only.
+  const popups = [], popTex = new Map(), POP_COL = { wood: '#f3c27a', food: '#f7e27c', gold: '#ffd84a', stone: '#e2e2e2' };
+  let popLast = null;
+  function popTexture(txt, col){
+    let t = popTex.get(txt + col); if (t) return t;
+    const cv = document.createElement('canvas'); cv.width = 320; cv.height = 112; const x = cv.getContext('2d');
+    x.font = '700 64px Cinzel, Georgia, serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.lineJoin = 'round';
+    x.lineWidth = 12; x.strokeStyle = 'rgba(40,24,8,0.9)'; x.strokeText(txt, 160, 58); x.fillStyle = col; x.fillText(txt, 160, 58);
+    t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; popTex.set(txt + col, t); return t;
+  }
+  function popup(x, y, z, txt, col, big){
+    // (no fog: the patched fog-of-war chunk reads a sprite's position wrong)
+    const m = new THREE.Sprite(new THREE.SpriteMaterial({ map: popTexture(txt, col), transparent: true, depthTest: false, depthWrite: false, fog: false }));
+    const w = big ? 0.95 : 0.6; m.scale.set(w, w * 112 / 320, 1); m.position.set(x, y, z); m.renderOrder = 20; scene.add(m);
+    popups.push({ m, age: 0, life: big ? 1.7 : 1.1 });
+  }
+  function updatePopups(dt){
+    const e = followId != null ? entitiesById.get(followId) : null;
+    if (e && e.utype === 'villager' && e.possessed) {
+      const c = e.carrying || 0, name = e.carryType || (popLast && popLast.type);
+      if (popLast && popLast.id === e.id) {
+        const src = e.gatherX >= 0 ? { x: e.gatherX, y: e.gatherY } : e.target && entitiesById.get(e.target) || null;   // (a tile, or a carcass being butchered)
+        if (c > popLast.c && src) {   // (through its own eyes the tree is at the lens: the score rises just ahead of the view instead)
+          let at = [src.x + 0.5, 0.8, src.y + 0.5];
+          if (eyeView()) { const d = camera.getWorldDirection(new THREE.Vector3()); at = camera.position.clone().addScaledVector(d, 0.9).add(new THREE.Vector3(0, 0.12, 0)).toArray(); }
+          popup(...at, '+' + (c - popLast.c) + ' ' + name, POP_COL[name] || '#fff'); }
+        else if (c === 0 && popLast.c > 0 && popLast.type) { let best = null, bd = 1.8;   // (banked: off the drop it went into)
+          for (const b of entities) if (b.type === 'building' && b.team === e.team && b.complete && dropAccepts(b, popLast.type)) { const d = edgeDistToBuilding(e.x, e.y, b); if (d < bd) { bd = d; best = b; } }
+          if (best) { const bc = centerOf(best), eye = eyeView(), d = camera.getWorldDirection(new THREE.Vector3()), up = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion);
+            // banked by hand ('deposit': no return trip, so no throw of its own) — the load thrown onto the pile from where
+            // the arms held it, as an automatic drop-off throws it
+            const o = loadModel(carriedLoad({ ...e, carrying: popLast.c, carryType: popLast.type })); scene.add(o);
+            const a0 = eye ? camera.position.clone().addScaledVector(d, 0.5).addScaledVector(up, 0.1).toArray() : [e.x + 0.5, 0.7, e.y + 0.5];
+            flying.push({ obj: o, age: 0, dur: 0.6, h: eye ? 0.1 : 0.35, yaw: -Math.atan2(bc.y - e.y - 0.5, bc.x - e.x - 0.5), a: a0, b: [bc.x, 0.22, bc.y] });
+            const at = eye ? camera.position.clone().addScaledVector(d, 1.1).addScaledVector(up, 0.12).toArray() : [bc.x, 1.2, bc.y];   // (seen from its eyes: ahead of the view)
+            popup(...at, '+' + popLast.c + ' ' + popLast.type, POP_COL[popLast.type] || '#fff', true); } }
+      }
+      popLast = { id: e.id, c, type: e.carryType || (popLast && popLast.type) };
+    } else popLast = null;
+    for (let i = popups.length - 1; i >= 0; i--) { const p = popups[i]; p.age += dt; const u = p.age / p.life;
+      p.m.position.y += dt * 0.45; p.m.material.opacity = u < 0.15 ? u / 0.15 : 1 - Math.max(0, (u - 0.5) / 0.5);
+      if (u >= 1) { scene.remove(p.m); p.m.material.dispose(); popups.splice(i, 1); } }
+  }
   // Per frame: the wind clock, falling / fallen trees, twinkling glints.
   function animateFeatures(dt = 0){
+    updatePopups(dt);
     wind.value = aTick;
     updateTreeHits(); updateChips(dt); updateFlyers(dt); updateSheaves(dt);
     // A cut tree pivots on its stump's top toward screen-right, coming to rest where its crown meets the ground.
@@ -2311,7 +2367,7 @@ gl_Position = projectionMatrix * mvPosition;`;
     for (let i = 0; i < P.count; i++) { const x = P.getX(i), y = P.getY(i), z = P.getZ(i), h = Math.abs(Math.round(x * 7 + y * 13 + z * 17 + k * 29)) % 7, f = 0.8 + h * 0.05;
       P.setXYZ(i, x * f, y * f * 0.9, z * f); }   // (a corner's copies hash alike: they move together, the faces stay shut)
     geo.computeVertexNormals();
-    const g = new THREE.Group(), m = new THREE.Mesh(geo, mat('#8f8a80')); m.scale.setScalar(ar(TREB_STONE, 1.5)); m.userData.hullGeo = geo; m.userData.hullRound = true; g.add(m); addHulls(g);
+    const g = new THREE.Group(), m = new THREE.Mesh(geo, mat('#8f8a80')); m.scale.setScalar(ar(TREB_STONE, TREB_K)); m.userData.hullGeo = geo; m.userData.hullRound = true; g.add(m); addHulls(g);
     return (rocks[k] = g).clone();
   }
   function updateArrows(now){
@@ -3178,11 +3234,11 @@ gl_Position = projectionMatrix * mvPosition;`;
   // swing out onto the fallen walls; the log drops out of its slings; the wheels
   // tip over their outer rims. Every fall accelerates and lands with a small
   // bounce. Weathered (the bones stage): grey.
-  // The trebuchet (render-units' trebParts, the 2D's own shape), ×1.5: art px x forward, y up, z across → world.
+  // The trebuchet (render-units' trebParts, the 2D's own shape), ×TREB_K: art px x forward, y up, z across → world.
   // timber's inner edges: a dark brown, not the black ink (the silhouette's hull stays black)
   let _woodInk = null; const woodInk = () => _woodInk || (_woodInk = new THREE.LineBasicMaterial({ color: 0x3a2716 }));
   function trebModel(tc, pose = {}){
-    const g = new THREE.Group(), f = ax(1, 1.5), P = v => v.map(c => c * f), root = g;
+    const g = new THREE.Group(), f = ax(1, TREB_K), P = v => v.map(c => c * f), root = g;
     // live (a set-up stage, trebLive moves them): the arm and the weight each in a group of its own, the straps kept rods
     const sub = {}; if (pose.live) for (const n of ['arm', 'cw']) { sub[n] = new THREE.Group(); sub[n].name = 'treb_' + n; sub[n].userData.live = true; root.add(sub[n]); }
     for (const q0 of trebParts(tc, pose)) { const q = q0, g = sub[q.g] || root;
@@ -3205,7 +3261,7 @@ gl_Position = projectionMatrix * mvPosition;`;
   function trebLive(obj, s0, s){
     const L = obj.userData.trebLive || (obj.userData.trebLive = { arm: obj.getObjectByName('treb_arm'), cw: obj.getObjectByName('treb_cw'), straps: [] });
     if (!L.straps.length) obj.traverse(o => { if (o.name === 'treb_strap') L.straps.push(o); });
-    const f = ax(1, 1.5), H = TREB_AXLE * f, k0 = trebPack(s0), k = trebPack(s), d = k.arm - k0.arm;
+    const f = ax(1, TREB_K), H = TREB_AXLE * f, k0 = trebPack(s0), k = trebPack(s), d = k.arm - k0.arm;
     if (L.arm) { const c = Math.cos(d), sn = Math.sin(d); L.arm.rotation.z = d; L.arm.position.set(H * sn, H - H * c, 0); }   // (about the axle, (0, H))
     if (L.cw && k.cw && k0.cw) L.cw.position.set((k.cw[0] - k0.cw[0]) * f, (k.cw[1] - k0.cw[1]) * f, 0);
     if (!_tv1) { _tv1 = new THREE.Vector3(); _tv2 = new THREE.Vector3(); _tv3 = new THREE.Vector3(); }
@@ -3340,6 +3396,9 @@ gl_Position = projectionMatrix * mvPosition;`;
       const a = bed.localToWorld(new THREE.Vector3(X(L), y0 + R(2.5), s * R(5))), b = ox.localToWorld(new THREE.Vector3(ax(YX, K), chh(-6.2 + B, K), s * q(5)));
       pole(g, G('#6e5138'), a.toArray(), b.toArray(), R(0.6));
     }
+    // recentred on its anchor as the 2D's rig (CART_RECENTER: half its span, bed's rear to the ox's muzzle) — the two views
+    // stand it on the same ground, and its walking body (pathfinding.js WALK_BODY) is that span about the anchor
+    for (const c of g.children) c.position.x -= X(CART_RECENTER / k);
     return g;
   }
   // ---- Villager tools and loads (the 2D work tools: axe, pick, mallet, scythe) ----
@@ -4093,7 +4152,7 @@ gl_Position = projectionMatrix * mvPosition;`;
         r.setSize(224, 224); r.setPixelRatio(1.5);
         const sc = new THREE.Scene(); for (const l of scene.children) if (l.isLight) sc.add(l.clone()); sc.add(g);
         const big = ut === 'ram' || ut === 'tradecart' ? 2.3 : ut === 'scout' || ut === 'knight' ? 1.6 : 1, cam = new THREE.PerspectiveCamera(35, 1, 0.05, 50);
-        const cx = ut === 'tradecart' ? 0.45 : 0; // the cart's ox stands well ahead
+        const cx = 0;
         cam.position.set(cx + Math.sin(yaw) * d * big, y * big, Math.cos(yaw) * d * big); cam.lookAt(cx, ut === 'ram' || ut === 'tradecart' ? 0.35 : big > 1 ? 0.62 : 0.3, 0);
         r.render(sc, cam); const u = r.domElement.toDataURL(); r.dispose(); return u;
       });
@@ -5205,7 +5264,7 @@ gl_Position = projectionMatrix * mvPosition;`;
       if (rec.door) { // gates slide their door up as they open (read-only)
         const ge = entitiesById.get(rec.doorOf);
         // (out of sight it stays as it was left: an enemy's gate doesn't work in the fog)
-        if (!ge || buildingFogLevel(ge) === 2) rec.door.position.y = ge ? (ge.gateProgress || 0) * 26 / HPX : 0;
+        if (!ge || buildingFogLevel(ge) === 2) { const y = ge ? (ge.gateProgress || 0) * 26 / HPX : 0; rec.door.position.y += (y - rec.door.position.y) * Math.min(1, dt * GATE_EASE); }   // (eased: the sim swings it in big steps — gateDrawn)
       }
       if (rec.barracks) { const be = entitiesById.get(rec.obj.userData.bid); if (be && be.complete) barracksCrew(be); }   // (its yard's spearmen: yardCrews3D)
       if (rec.roof) roofArchers(rec);
@@ -5581,7 +5640,8 @@ gl_Position = projectionMatrix * mvPosition;`;
     let p = e.utype === 'villager' ? villagerPose(e, v) : soldierPose(e, v);
     if (e.id === followId && window.__povFpPose) { const f = window.__povFpPose; p = { ...p, ...f, opt: { ...(p.opt || {}), ...(f.opt || {}) } }; }   // dev: a pinned pose (the first-person gallery)
     // A swing the player asked for (first person: click / Space / ACT): played at once, while the command it sent takes effect.
-    if (e.id === followId && swingAt && now - swingAt < SWING_MS && p.kind !== 'attack') {
+    // (not once it walks off with its arms full: the last stroke's swing played on with the load gone from its hands)
+    if (e.id === followId && swingAt && now - swingAt < SWING_MS && p.kind !== 'attack' && !(e.carrying >= e.carryMax && isUnitMoving(e))) {
       const u = (now - swingAt) / SWING_MS, sol = e.utype !== 'villager';
       const tk = { chop: 'chop', mine_gold: 'mine', mine_stone: 'mine', build: 'build', farm: 'farm' }[e.task];
       const legs = isUnitMoving(e) && /^(walk|gallop|flee|carry)$/.test(p.kind) ? { kind: p.kind, t: p.t } : null; // swinging on the run: the legs keep walking
@@ -5601,18 +5661,40 @@ gl_Position = projectionMatrix * mvPosition;`;
     // (the forager's open hands, still) — a body to look out of. The legs keep their own pose.
     const fpRest = vmUnit && e.utype === 'villager' && /^(idle|walk|flee)$/.test(p.kind);
     if (fpRest) p = { kind: 'forage', t: 0.08, opt: p.opt, legs: p.kind === 'idle' ? null : { kind: p.kind, t: p.t } };
-    v.lastPose = fpRest ? 'rest' : p.kind; v.lastLoad = p.opt && p.opt.load; // (dev: __povVM, __povPose)
+    // What the hands hold changes (empty → the axe, the axe → a load): the arms dip out of view still holding the old,
+    // and come back up with the new — never popping in from nothing. A throw plays its own.
+    const pReal = p; let rest = fpRest;
+    if (vmUnit && e.utype === 'villager' && !v.throw) {
+      const now = performance.now(), key = fpRest ? 'rest' : p.kind + (p.opt && p.opt.load ? '+' : '');
+      if (v.vmKey == null) v.vmKey = key;
+      if (key !== v.vmKey && !v.vmSw && v.vmHeld) v.vmSw = { t0: now, from: v.vmHeld };
+      if (v.vmSw) { const u = (now - v.vmSw.t0) / VM_SWAP_MS;
+        if (u >= 1) { v.vmSw = null; v.vmKey = key; }
+        else if (u < 0.5) { p = v.vmSw.from.p; rest = v.vmSw.from.rest; } }
+      if (!v.vmSw) v.vmHeld = { p, rest };
+      v.vmDip = v.vmSw ? Math.sin(Math.PI * Math.min(1, (now - v.vmSw.t0) / VM_SWAP_MS)) : 0;
+    } else { v.vmSw = null; v.vmKey = null; v.vmHeld = null; v.vmDip = 0; }
+    v.lastPose = rest ? 'rest' : p.kind; v.lastLoad = p.opt && p.opt.load; // (dev: __povVM, __povPose)
     if (v.throw) { const b = v.throw.b, bx = b.x + (b.w || 1) / 2, bz = b.y + (b.h || 1) / 2;
       { const t = 0.12 + 0.38 * tp;                                                 // knee dip (0.12) through the follow-through (0.5)
-        // It throws standing at the drop, turned to the building
-        p = { kind: 'drop', t, opt: { load: v.throw.load, noFly: true } };
+        // It throws standing at the drop, turned to the building. (Through its own eyes: held up as carried till it lets go,
+        // then the follow-through empty-handed — the throw pose's wind-up dropped the arms away from a load still drawn
+        // at the top of the view, and the two parted.)
+        p = vmUnit ? (t < REL ? { kind: 'carry', t: 0.25, opt: { load: v.throw.load } } : { kind: 'drop', t, opt: { load: null, noFly: true } })
+          : { kind: 'drop', t, opt: { load: v.throw.load, noFly: true } };
         ty = -Math.atan2(bz - v.z, bx - v.x);
         if (!v.throw.flew && t >= REL) { v.throw.flew = true; const o = loadModel(v.throw.load); scene.add(o);
           const fw = [Math.cos(-ty), Math.sin(-ty)];
-          flying.push({ obj: o, age: 0, dur: 0.5, h: 0.35, yaw: ty, a: [v.x + fw[0] * ax(6.7), chh(-19.3 - LOAD_SIT[v.throw.load]), v.z + fw[1] * ax(6.7)], b: [bx, 0.22, bz] }); } } }
+          // (seen through its own eyes, the load was the viewmodel's, held up at the top of the view: it leaves from there —
+          // from the body's own hands it popped up off to one side of where the arms had it)
+          let a0 = [v.x + fw[0] * ax(6.7), chh(-19.3 - LOAD_SIT[v.throw.load]), v.z + fw[1] * ax(6.7)];
+          // (and a flatter lob, so it stays in view from the hands to the pile: the full arc left the top of the screen)
+          if (vmUnit) { const d = camera.getWorldDirection(new THREE.Vector3()), up = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion);
+            a0 = camera.position.clone().addScaledVector(d, 0.5).addScaledVector(up, 0.1).toArray(); }
+          flying.push({ obj: o, age: 0, dur: vmUnit ? 0.6 : 0.5, h: vmUnit ? 0.1 : 0.35, yaw: ty, a: a0, b: [bx, 0.22, bz] }); } } }
     // Working: face the target and step in so the tool meets it — as far as the sim lets a worker stand off (a sheep
     // from its 1.5-tile ring, a tree from a diagonal neighbour), ≤ 1.6 tiles off the sim spot; it walks there (below).
-    const W = workAt()[p.kind], T = W && workTarget(e, p.kind);
+    const W = !fpRest && workAt()[pReal.kind], T = W && workTarget(e, pReal.kind);   // (the ready hands borrow the forager's pose: not at work — counted as work, its walk stopped striding)
     if (T) { const ph = Math.atan2(T[1] - (e.y + 0.5), T[0] - (e.x + 0.5)), c = Math.cos(ph), sn = Math.sin(ph);
       const px = T[0] - (W[0] * c - W[1] * sn), pz = T[1] - (W[0] * sn + W[1] * c);
       if ((px - tx) ** 2 + (pz - tz) ** 2 < 1.6 * 1.6) { tx = px; tz = pz; }
@@ -5653,7 +5735,7 @@ gl_Position = projectionMatrix * mvPosition;`;
       // — re-aimed every tick from the stepping spot — it went in a jerk a tick, crouched.
       nx = rx; nz = rz; const d = Math.hypot(nx - v.x, nz - v.z), wk = p.opt && p.opt.load ? 'carry' : 'walk';
       if (d > 1e-5) ty = -Math.atan2(nz - v.z, nx - v.x);
-      v.stride += d; p = { kind: wk, t: ((v.stride / WALK_TILES[wk]) % 1 + 1) % 1, opt: p.opt };
+      v.stride += d; if (!vmUnit) p = { kind: wk, t: ((v.stride / WALK_TILES[wk]) % 1 + 1) % 1, opt: p.opt };   // (through its eyes the hands keep theirs: a step-in's walk drew the tool in before its dip)
     } else if (far || ((mv || gliding) && !T)) { nx = tx; nz = tz;
       // leaving a work spot on the move: the step-in offset walks off (at WALK_IN on the sim clock), never pops. The
       // offset is from where the unit truly stood LAST frame (v.prx): measured from its new spot, a rider's own run counted
@@ -5668,7 +5750,7 @@ gl_Position = projectionMatrix * mvPosition;`;
       const dx = tx - v.x, dz = tz - v.z, d = Math.hypot(dx, dz), step = Math.min(d, WALK_IN * gdt), wk = p.opt && p.opt.load ? 'carry' : 'walk';
       nx = v.x + dx / d * step; nz = v.z + dz / d * step; v.stride += step;
       if (!T) ty = -Math.atan2(dz, dx);   // (stepping into a work spot: a sidestep, still facing the work — turned to the step, it swung away and back)
-      p = { kind: wk, t: ((v.stride / WALK_TILES[wk]) % 1 + 1) % 1, opt: p.opt };
+      if (!vmUnit) p = { kind: wk, t: ((v.stride / WALK_TILES[wk]) % 1 + 1) % 1, opt: p.opt };
     } else { const f = T ? Math.min(1, dt * 10) : Math.min(1, dt * 14); nx = v.x + (tx - v.x) * f; nz = v.z + (tz - v.z) * f; }
     v.prx = rx; v.prz = rz;
     if (steerActive() && e.id === followId && (mv || (!e.target && !T && !e.task)) || (!T && steeredFacing(e))) { ty = -yaw; setHeading(e, yaw); } // the steered character faces where it's steered, and keeps it
@@ -5723,6 +5805,7 @@ gl_Position = projectionMatrix * mvPosition;`;
   };
   window.__povUnitVM = UNIT_VM;
   let _vm = null;
+  const VM_SWAP_MS = 380;   // first person: the arms' dip to change what they hold (down, swapped out of view, up)
   // The strike's swing at phase u (0 = the hit): [pitch up, roll (+ top to the left), push ahead] about the shoulders.
   // A slash winds up high and right, cuts down-left through the middle at the hit, then settles; a spear is lowered
   // level, drawn back, and thrust.
@@ -5767,8 +5850,12 @@ gl_Position = projectionMatrix * mvPosition;`;
     _vm.r.set(0, 0, 1, 0,  0, 1, 0, 0,  -1, 0, 0, 0,  0, 0, 0, 1).multiply(_vm.t.makeRotationZ(v.vmTilt));
     // on the move the hands sway with the stride (side to side, a dip at each step), eased in and out
     v.vmBob = (v.vmBob || 0) + ((isUnitMoving(who) ? 1 : 0) - (v.vmBob || 0)) * Math.min(1, camDt * 6);
-    const ph = v.stride * 5, bx = Math.sin(ph) * 0.014 * v.vmBob, by = -Math.abs(Math.cos(ph)) * 0.012 * v.vmBob;
-    _vm.m.copy(camera.matrixWorld).multiply(_vm.t.makeTranslation(v.vmSlide[0] + bx, -vm.down + v.vmSlide[1] + by, vm.back - push));
+    // (the stride's phase at a person's pace whatever the game speed: sped up, the bob ran 4× and strobed)
+    const dS = v.vmStride0 == null ? 0 : v.stride - v.vmStride0; v.vmStride0 = v.stride; v.vmPh = (v.vmPh || 0) + dS / Math.max(1, GAME_SPEED);
+    const ph = v.vmPh * 5, bx = Math.sin(ph) * 0.02 * v.vmBob, by = -Math.abs(Math.cos(ph)) * 0.034 * v.vmBob;   // (a dip each step you can see: smaller read as arms held still)
+    const dip = v.vmDip || 0;   // (a change of what's in hand: lowered out of view and back — see the pose's VM_SWAP_MS)
+    _vm.m.copy(camera.matrixWorld).multiply(_vm.t.makeTranslation(v.vmSlide[0] + bx, -vm.down + v.vmSlide[1] + by - 0.42 * dip, vm.back - push + 0.08 * dip));
+    if (dip) _vm.m.multiply(_vm.t.makeRotationX(-0.5 * dip));
     const sw = v.rig && v.rig.T.fpSwing, own = v.fpStrike != null && sw && sw.length;   // a shield arm holds still: only the sword arm's bones swing
     if (v.fpStrike != null) { const [pu, ro, fw] = strikeSwing(v.fpStrike, who.utype === 'spearman');
       _vm.k = (_vm.k || new THREE.Matrix4()).makeTranslation(0, 0, -fw).multiply(_vm.t.makeRotationX(pu)).multiply(_vm.t.makeRotationZ(ro));
@@ -6231,9 +6318,10 @@ gl_Position = projectionMatrix * mvPosition;`;
     for (const { e, d2 } of near.slice(0, world ? MAX_UNITS_WORLD : MAX_UNITS)) {
       used.add(e.id); const su0 = SU.n;
       if (e.utype !== 'sheep_carcass') { // a soft contact shadow under every standing unit
-        const r = e.utype === 'bear' ? 0.42 : e.utype === 'sheep' ? 0.3 : isMountedUnit(e.utype) || e.utype === 'ram' || e.utype === 'tradecart' ? 0.4 : e.utype === 'trebuchet' ? 0.6 : 0.2;
+        const r = e.utype === 'bear' ? 0.42 : e.utype === 'sheep' ? 0.3 : isMountedUnit(e.utype) || e.utype === 'ram' || e.utype === 'tradecart' ? 0.4 : e.utype === 'trebuchet' ? 0.6 * TREB_K / 1.5 : 0.2;
         const a = animals.get(e.id) || villagers.get(e.id);
-        if (e.utype === 'trebuchet') put('shadowU', a ? a.x : e.x + 0.5, 0.007, a ? a.z : e.y + 0.5, 2 * UNIT_SHADOW.trebuchet.len, 1, 2 * UNIT_SHADOW.trebuchet.wid, -worldFacing(e));   // (the 2D's oval, along its heading)
+        const bs = e.utype === 'dragon' ? null : bodyShadow(e);   // (a long body: the 2D's oval, along its heading over the whole of it)
+        if (bs) { const h = worldFacing(e); put('shadowU', (a ? a.x : e.x + 0.5) + Math.cos(h) * bs.fwd, 0.007, (a ? a.z : e.y + 0.5) + Math.sin(h) * bs.fwd, 2 * bs.len, 1, 2 * bs.wid, -h); }
         else if (e.utype === 'dragon') put('shadowU', a ? a.x : e.x + 0.5, 0.007, a ? a.z : e.y + 0.5, 2 * UNIT_SHADOW.dragon.len, 1, 2 * UNIT_SHADOW.dragon.wid, -worldFacing(e)); // (2D's oval, along its heading)
         else put('shadowU', a ? a.x : e.x + 0.5, 0.007, a ? a.z : e.y + 0.5, 2 * r, 1, 2 * r);
       }
@@ -6445,7 +6533,7 @@ gl_Position = projectionMatrix * mvPosition;`;
   // The world view's camera, AoE III-style: the 2D view's side (looking toward −x −z), a fixed downward angle
   // and a narrow lens, so the map fills the screen and the horizon never shows; no tilt, zoom by distance.
   const ORBIT_PITCH = 0.66, ORBIT_FOV = 36, ORBIT_MIN = 12, ORBIT_MAX = 34;
-  let chaseK = 1, lookUntil = 0; // the chase camera's distance (scroll zooms it); a drag-look holds its view a while
+  let chaseK = 1, chaseNow = 1, lookUntil = 0; // the chase camera's distance (scroll zooms it; chaseNow eases after it — a notch at a time it jumped); a drag-look holds its view a while
   const FP_PITCH_MIN = -1.1;
   let oYaw = Math.PI / 4, oPitch = ORBIT_PITCH, oDist = 21, zoomBy = 1, zoomAt = null, fpPitch = -0.3, anchorEase = 0, camH = 14, clearH = 0;
   // The 2D map's zoom and the world view's distance are ONE setting: a tile is drawn as wide in both (as near as their
@@ -6462,6 +6550,11 @@ gl_Position = projectionMatrix * mvPosition;`;
   }
   function panBy(dx, dy){ if (followId != null) unfollow(); const c = mapCenter(); panTo(c.x + dx, c.y + dy); }
   // The tallest thing within reach of (x, z): standing trees and buildings (towers highest) — the camera stays above it.
+  // The camera's clearance over crowns and roofs, eased: up fast (never inside one), down at a gentle pace — the
+  // obstacle leaving the search window drops the target metres at once, and an eased fall still jolted the view.
+  // up fast (out of a roof at once), down eased (a dropped obstacle never jolts the view, a long descent still settles in
+  // well under a second — a fixed fall rate crept down for seconds from the map camera's height)
+  function clearTo(h, want){ return h + (want - h) * Math.min(1, camDt * (want > h ? 8 : 4)); }
   function obstacleTop(x, z){
     let top = 0;
     for (let ty = Math.floor(z - 1.3); ty <= Math.floor(z + 1.3); ty++) for (let tx = Math.floor(x - 1.3); tx <= Math.floor(x + 1.3); tx++) {
@@ -6477,17 +6570,20 @@ gl_Position = projectionMatrix * mvPosition;`;
   // Behind a unit (the eye buttons), zooming in past the nearest glides into its eyes; out of them, back behind it
   // (the map camera never zooms into a unit). The push must be
   // deliberate — ZOOM_PUSH steps past the limit — so a zoom that just hits the stop stays put.
-  const CHASE_MIN = 0.55, CHASE_MAX = 2.2, ZOOM_PUSH = 5;
+  // The wheel goes by how far it turned (deltaY): a mouse notch (~100) ≈ 15% nearer, a trackpad's stream of small ones as smooth;
+  // ZOOM_PUSH is the turn past the nearest (deltaY summed) that goes into the eyes — about two notches.
+  const CHASE_MIN = 0.55, CHASE_MAX = 2.2, ZOOM_PUSH = 160, CHASE_PER_DELTA = 0.0015, BEHIND_MS = 1200;
   let zoomPush = 0;
-  function zoomIn(now = false){ // pushed in past the chase view's nearest: into the unit's eyes
+  const wheelBy = ev => Math.min(150, Math.abs(ev.deltaY) * (ev.deltaMode === 1 ? 33 : ev.deltaMode === 2 ? 400 : 1));
+  function zoomIn(now = false, by = 100){ // pushed in past the chase view's nearest: into the unit's eyes
     if (zoomPush > 0) zoomPush = 0;
-    if (!now && --zoomPush > -ZOOM_PUSH) return;
-    zoomPush = 0; blendMs = 1000; mode = 'eye'; refreshButtons();
+    if (!now && (zoomPush -= by) > -ZOOM_PUSH) return;
+    zoomPush = 0; blendMs = BLEND_MS; mode = 'eye'; refreshButtons();
   }
-  function zoomOut(now = false){ // pushed out of the eyes: back behind the unit, at its nearest
+  function zoomOut(now = false, by = 100){ // pushed out of the eyes: back behind the unit, at its nearest
     if (zoomPush < 0) zoomPush = 0;
-    if (!now && ++zoomPush < ZOOM_PUSH) return;
-    zoomPush = 0; blendMs = 1000; mode = 'chase'; chaseK = CHASE_MIN;
+    if (!now && (zoomPush += by) < ZOOM_PUSH) return;
+    zoomPush = 0; blendMs = BLEND_MS; mode = 'chase'; chaseK = CHASE_MIN;
     if (document.pointerLockElement) document.exitPointerLock();
     refreshButtons();
   }
@@ -6538,8 +6634,9 @@ gl_Position = projectionMatrix * mvPosition;`;
   function shakeFrom(x, z, amp){ if (!camAt) return; const d = Math.hypot(x - camAt.x, z - camAt.y); camShake = Math.max(camShake, amp * Math.max(0, 1 - d / 18)); }
   window.__povShake = (x, y, mag) => shakeFrom(x + 0.5, y + 0.5, 0.025 * mag);   // (render-fx shakeView: a stone landing)
   // A scripted camera (tools: trailer capture): read or set the world view's orbit and the eye's pitch. Viewer-only.
-  window.__pov3dCam = { get: () => ({ yaw: oYaw, pitch: oPitch, dist: oDist, mode, fpPitch, yawEye: yaw }),
-    set: o => { if (o.yaw != null) oYaw = o.yaw; if (o.pitch != null) oPitch = o.pitch; if (o.dist != null) oDist = o.dist;
+  window.__pov3dCam = { get: () => ({ yaw: oYaw, pitch: oPitch, dist: oDist, mode, fpPitch, yawEye: yaw, cam: camera && camera.position.toArray() }),
+    // (chaseK: the chase camera's distance; eye: into the followed unit's eyes; blend: the next change's glide, ms)
+    set: o => { if (o.chaseK != null) chaseK = o.chaseK; if (o.eye) zoomIn(true); if (o.blend != null) blendMs = o.blend; if (o.yaw != null) oYaw = o.yaw; if (o.pitch != null) oPitch = o.pitch; if (o.dist != null) oDist = o.dist;
       if (o.mode) mode = o.mode; if (o.fpPitch != null) fpPitch = o.fpPitch; if (o.yawEye != null) yaw = o.yawEye; } };
   // Mouse / drag look arrives as pointer events, at their own uneven rate (not the frame's): each is banked here and
   // paid out over a few frames (LOOK_EASE s), so the view turns evenly instead of in steps.
@@ -6561,22 +6658,23 @@ gl_Position = projectionMatrix * mvPosition;`;
     if (mode === 'orbit' || !e) {
       const cp = Math.cos(oPitch), h = e ? 0.3 : 0;
       const px = eye.x + Math.cos(oYaw) * cp * oDist, pz = eye.y + Math.sin(oYaw) * cp * oDist;
-      clearH += (obstacleTop(px, pz) + 0.3 - clearH) * Math.min(1, camDt * 8);
+      clearH = clearTo(clearH, obstacleTop(px, pz) + 0.3);
       camH = Math.max(h + Math.sin(oPitch) * oDist, clearH); // never inside a crown or a roof (you'd see its black outline shell from inside); eased, no jolts
       camera.position.set(px, camH, pz);
       camera.lookAt(eye.x, h, eye.y);
       camAt = { x: eye.x, y: eye.y };                                          // culling and the tree cut-away centre on the anchor
       far = RANGE + oDist + 6;
     } else if (mode === 'chase') {
-      camAt = { x: eye.x - cx * 4.2 * chaseK, y: eye.y - cy * 4.2 * chaseK };                      // above and behind the character, looking down past it
-      camH += (Math.max(4.6 * chaseK, obstacleTop(camAt.x, camAt.y) + 0.3) - camH) * Math.min(1, camDt * 8);
+      chaseNow += (chaseK - chaseNow) * Math.min(1, camDt * 10);
+      camAt = { x: eye.x - cx * 4.2 * chaseNow, y: eye.y - cy * 4.2 * chaseNow };                  // above and behind the character, looking down past it
+      camH = clearTo(camH, Math.max(4.6 * chaseNow, obstacleTop(camAt.x, camAt.y) + 0.3));
       camera.position.set(camAt.x, camH, camAt.y);
       camera.lookAt(eye.x + cx * 1.5, 0.3, eye.y + cy * 1.5);
     } else { // through the eyes: at the head (a rider's up in the saddle), looking where it faces, pitched by mouse-look
       // just behind the (hidden) head: the arms and tool fall in view. A rider sits a little higher and further back, so the
       // horse's neck lies below the view rather than rising up the middle of it (close up, a wide lens stretched it tall)
       const mounted = isMountedUnit(e.utype), fwd = mounted ? -0.56 : RIG_UNITS(e.utype) ? -0.12 : 0;
-      let h = mounted ? 1.2 : e.utype === 'ram' ? 0.8 : e.utype === 'trebuchet' ? 1.3 : 0.58;
+      let h = mounted ? 1.2 : e.utype === 'ram' ? 0.8 : e.utype === 'trebuchet' ? 1.3 * TREB_K / 1.5 : 0.58;
       // the dragon: from its back — over the treetops and roofs once aloft (eased with the take-off and the landing)
       if (e.utype === 'dragon') { const to = dragonAloft(e) ? 3.6 : 1.7; rideH += (to - rideH) * Math.min(1, camDt * 1.6); h = rideH; }
       camAt = { x: eye.x, y: eye.y };
@@ -7318,10 +7416,10 @@ gl_Position = projectionMatrix * mvPosition;`;
     cv.addEventListener('pointerleave', () => { hoverXY = null; });
     cv.addEventListener('wheel', ev => { // the 2D rules: pinch/ctrl or a wheel notch zooms, a trackpad two-finger swipe pans (the map camera, which the 3D view follows)
       if (!world) return; ev.preventDefault();
-      if (followId != null && mode === 'eye') { if (ev.deltaY > 0) zoomOut(); else zoomPush = 0; return; }                         // in its eyes: out, back behind it
+      if (followId != null && mode === 'eye') { if (ev.deltaY > 0) zoomOut(false, wheelBy(ev)); else zoomPush = 0; return; }                         // in its eyes: out, back behind it
       if (followId != null && mode !== 'orbit') { // riding a character: any scroll / pinch zooms the chase camera
-        if (ev.deltaY < 0 && chaseK <= CHASE_MIN) { zoomIn(); return; }                                       // in past its nearest: into its eyes
-        zoomPush = 0; chaseK = Math.max(CHASE_MIN, Math.min(CHASE_MAX, chaseK * (ev.deltaY < 0 ? 1 / 1.03 : 1.03))); return; }
+        if (ev.deltaY < 0 && chaseK <= CHASE_MIN) { zoomIn(false, wheelBy(ev)); return; }                                       // in past its nearest: into its eyes
+        zoomPush = 0; chaseK = Math.max(CHASE_MIN, Math.min(CHASE_MAX, chaseK * Math.exp(Math.sign(ev.deltaY) * wheelBy(ev) * CHASE_PER_DELTA))); return; }
       if (!ev.ctrlKey && isTrackpadWheel(ev)) { camX += ev.deltaX / ZOOM; camY += ev.deltaY / ZOOM; clampCamera(); window.cameraFollowId = null; return; }
       if (mode === 'orbit') { zoomPush = 0; zoomBy *= ev.deltaY < 0 ? 1 / 1.02 : 1.02; zoomAt = { x: ev.clientX, y: ev.clientY }; } // a fixed 2% a step, as 2D; applied next frame
     }, { passive: false });
@@ -7345,7 +7443,7 @@ gl_Position = projectionMatrix * mvPosition;`;
   function povOpen(id){
     const e = entitiesById.get(id);
     if (!e || e.type !== 'unit') return;
-    if (world) { anchorTo(e); mode = 'chase'; refreshButtons(); return; }
+    if (world) { blendMs = BEHIND_MS; anchorTo(e); mode = 'chase'; refreshButtons(); return; }   // (the swing round in behind it: unhurried)
     ensurePip();
     follow(e); eye = null; mode = 'chase';
     pip.style.display = 'block';
@@ -7459,7 +7557,7 @@ gl_Position = projectionMatrix * mvPosition;`;
     if (!u || u.type !== 'unit' || u.hp <= 0) return;
     if (!force && inEyes(id)) { leaveToMap(); return; }
     if (!world) openWorld();
-    blendMs = 1000; anchorTo(u); mode = 'chase'; chaseK = 1; refreshButtons();
+    blendMs = BEHIND_MS; anchorTo(u); mode = 'chase'; chaseK = 1; refreshButtons();
   };
   window.__povOnScreen = u => { if (!renderer) return false; _v3 = _v3 || new THREE.Vector3(); const [x, z] = drawnAt(u); _v3.set(x, 0.3, z).project(camera); return _v3.z < 1 && Math.abs(_v3.x) <= 1.05 && Math.abs(_v3.y) <= 1.05; };
   window.__povProject = u => { _v3 = _v3 || new THREE.Vector3(); const [x, z] = drawnAt(u); return project(x, (PICK_H[u.utype] || 0.32), z); }; // dev: a unit's screen spot (tests)

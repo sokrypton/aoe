@@ -410,7 +410,7 @@ function projEnds(p, V){
   const R = roofShot(p); if (R && !(V.flat && R.inside)) bow = [R.x, R.y, R.h];
   if (bow) { const [ax, ay] = aim(bow[0], bow[1]), h = Math.atan2(ay - bow[1], ax - bow[0]), r = bowRelease(V.pitch), k = UNIT_SCALE / (HALF_TW * Math.SQRT2);
     F = [bow[0] + (Math.cos(h) * r[0] - Math.sin(h) * r[2]) * k, bow[1] + (Math.sin(h) * r[0] + Math.cos(h) * r[2]) * k, bow[2] + r[1] * UNIT_SCALE]; }
-  if (stone) { const r = trebRelease(), h = e && e.hp > 0 ? V.heading(e) : Math.atan2(p.ty - p.startY, p.tx - p.startX), k = 1.5 * UNIT_SCALE, T = HALF_TW * Math.SQRT2;
+  if (stone) { const r = trebRelease(), h = e && e.hp > 0 ? V.heading(e) : Math.atan2(p.ty - p.startY, p.tx - p.startX), k = TREB_K * UNIT_SCALE, T = HALF_TW * Math.SQRT2;
     F = [p.startX + Math.cos(h) * r[0] * k / T, p.startY + Math.sin(h) * r[0] * k / T, r[1] * k * V.hk]; }
   const T = [...aim(F[0], F[1]), tb ? 14 : PROJ_HIT_H], run = Math.hypot(T[0] - F[0], T[1] - F[1]);
   const A = stone ? STONE_ARC * run : Math.max(0, V.arc * run - (T[2] - F[2]) / 4);
@@ -528,7 +528,7 @@ function drawProjectiles() {
 // tumbling end over end as it goes (a turn every ~2.5 tiles, rolling the way it flies), lit from the upper left, cracked
 function stoneCorners(id){ const out = []; for (let i = 0; i < 7; i++) { const a = (i + 0.5 * ((id * 7 + i * 13) % 5) / 5) / 7 * Math.PI * 2; out.push([Math.cos(a), Math.sin(a), 0.78 + 0.3 * (((id * 31 + i * 17) % 11) / 10)]); } return out; }
 function drawStoneShot(p, sx, sy, prog){
-  const C = stoneCorners(p.id), r = TREB_STONE * 1.5 * UNIT_SCALE, spin = prog * p.totalDist * 2.5 * (toIso(p.tx - p.startX, p.ty - p.startY).ix >= 0 ? 1 : -1);
+  const C = stoneCorners(p.id), r = TREB_STONE * TREB_K * UNIT_SCALE, spin = prog * p.totalDist * 2.5 * (toIso(p.tx - p.startX, p.ty - p.startY).ix >= 0 ? 1 : -1);
   const pts = C.map(([cx, cy, k]) => { const c = Math.cos(spin), s = Math.sin(spin); return [sx + (cx * c - cy * s) * r * k, sy + (cx * s + cy * c) * r * k * 0.92]; });
   const path = () => { X.beginPath(); X.moveTo(...pts[0]); for (const q of pts.slice(1)) X.lineTo(...q); X.closePath(); };
   X.lineJoin = 'round'; path(); X.fillStyle = '#8f8a80'; X.fill(); X.strokeStyle = '#000'; X.lineWidth = 1.3; X.stroke();

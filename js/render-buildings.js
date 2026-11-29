@@ -657,6 +657,16 @@ function getConnectedBuilding(tx, ty){
   return en&&en.type==='building'?en:undefined;
 }
 // 'wood' (palisade), 'stone', or null (TOWER/PTOWER — connect to both).
+// A gate's door as drawn: eased toward the sim's gateProgress, which swings in a few big steps (a quarter of the way a
+// step) — drawn straight, the door jumped. On the art's clock; the 3D eases its own the same way.
+const _gateDrawn = new Map();
+function gateDrawn(e){
+  const want = e.gateProgress || 0, now = artNow(); let g = _gateDrawn.get(e.id);
+  if (!g) _gateDrawn.set(e.id, g = { v: want, at: now });
+  const dt = Math.min(0.25, Math.max(0, now - g.at) / 1000); g.at = now;
+  g.v += (want - g.v) * Math.min(1, dt * GATE_EASE); return g.v;
+}
+const GATE_EASE = 9;   // (1/s: most of the way in a third of a second)
 function wallMat(bt){
   if (bt === 'WALL' || bt === 'GATE') return 'wood';
   if (bt === 'SWALL' || bt === 'SGATE') return 'stone';
@@ -2540,7 +2550,7 @@ function drawBuilding(e, part = null){
     if (dg === 1) { t1sx = sx - 64; t2sx = sx + 64; t1sy = t2sy = sy + 16; }
     else if (dg === 2) { t1sx = t2sx = sx; t1sy = sy - 16; t2sy = sy + 48; }
     let dx = t2sx - t1sx, dy = t2sy - t1sy;
-    let gp = visible ? (e.gateProgress || 0) : 0; // frozen closed in shroud
+    let gp = visible ? gateDrawn(e) : 0; // frozen closed in shroud
     let slideY = gp * 26;
 
     // part 'body' (hit test, input.js): the posts + door WITHOUT the wall

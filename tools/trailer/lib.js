@@ -95,13 +95,15 @@ async function startCapture(p, out){
     window.__vclock.manual();
     const out=document.createElement('canvas'); out.width=byId('game').width; out.height=byId('game').height; const X2=out.getContext('2d');
     const hold=document.createElement('canvas'); hold.width=out.width; hold.height=out.height;
-    window.__card=null; window.__xf=null; window.__cursor=null;
+    window.__card=null; window.__xf=null; window.__cursor=null; window.__overlays=[];
     window.__snap=()=>{ hold.getContext('2d').drawImage(out,0,0); window.__xf={a:1}; };
     window.__frame=(ms)=>{
       window.__vclock.step(ms);
       if(!window.__glc && window.povWorld && povWorld()){ window.__glc=document.querySelector('canvas[data-engine]'); if(window.__glc) window.__keep(); }
       const src=(window.povWorld&&povWorld()&&window.__glc)?window.__glc:byId('game');
-      X2.setTransform(1,0,0,1,0,0); X2.globalAlpha=1; X2.fillStyle='#000'; X2.fillRect(0,0,out.width,out.height); X2.drawImage(src,0,0,out.width,out.height);
+      // (to cover the frame at its own proportions: the 3D canvas sits under the top bar — stretched to fill, it was 5% tall)
+      const k=Math.max(out.width/src.width, out.height/src.height), dw=src.width*k, dh=src.height*k;
+      X2.setTransform(1,0,0,1,0,0); X2.globalAlpha=1; X2.fillStyle='#000'; X2.fillRect(0,0,out.width,out.height); X2.drawImage(src,(out.width-dw)/2,(out.height-dh)/2,dw,dh);
       if(window.__xf&&window.__xf.a>0){ X2.globalAlpha=window.__xf.a; X2.drawImage(hold,0,0); X2.globalAlpha=1; }
       const c=window.__card, s=out.width/innerWidth;
       if(c){ X2.save(); X2.setTransform(s,0,0,s,0,0); const w=innerWidth, h=innerHeight;
@@ -113,6 +115,11 @@ async function startCapture(p, out){
         else if(c.text){ const y=h*0.84; X2.font='700 40px Cinzel, Georgia, serif'; const tw=X2.measureText(c.text).width;
           X2.fillStyle='rgba(20,12,4,.55)'; X2.fillRect(w/2-tw/2-34,y-38,tw+68,76); X2.fillStyle='#f6e7bf'; X2.shadowColor='rgba(0,0,0,.7)'; X2.shadowBlur=8; X2.fillText(c.text,w/2,y+2); }
         X2.restore(); }
+      // interface images over the view (window.__overlays [{img, x, y, w, h, a, press}], CSS px): a real button, grabbed
+      // from the page (the capture hides the interface) — press 0..1 pushes it in
+      for (const o of (window.__overlays || [])) if (o.img && o.img.complete && (o.a == null || o.a > 0)) { X2.save(); X2.setTransform(s,0,0,s,0,0); X2.globalAlpha = o.a == null ? 1 : o.a;
+        const k = 1 - 0.08 * (o.press || 0), cx = o.x + o.w / 2, cy = o.y + o.h / 2; X2.drawImage(o.img, cx - o.w * k / 2, cy - o.h * k / 2, o.w * k, o.h * k);
+        if (o.press) { X2.globalAlpha = 0.18 * o.press; X2.fillStyle = '#000'; X2.fillRect(cx - o.w * k / 2, cy - o.h * k / 2, o.w * k, o.h * k); } X2.restore(); }
       // a mouse pointer (window.__cursor {x, y, down, a}, CSS px): an arrow, a ring as it clicks
       const m=window.__cursor; if(m&&m.a>0){ X2.save(); X2.setTransform(s,0,0,s,0,0); X2.globalAlpha=m.a; X2.translate(m.x,m.y);
         if(m.down){ X2.strokeStyle='rgba(255,240,200,.9)'; X2.lineWidth=2; X2.beginPath(); X2.arc(0,0,8+m.down*14,0,6.283); X2.globalAlpha=m.a*(1-m.down); X2.stroke(); X2.globalAlpha=m.a; }
@@ -123,7 +130,8 @@ async function startCapture(p, out){
   });
   let n=0;
   const shoot=async(ms=DT)=>{ const d=await p.evaluate(ms=>window.__frame(ms), ms); fs.writeFileSync(path.join(out,`f${String(n++).padStart(5,'0')}.jpg`),Buffer.from(d,'base64')); return n; };
-  const settle=async(frames,ms=DT)=>p.evaluate(({frames,ms})=>{ for(let i=0;i<frames;i++) window.__vclock.step(ms); },{frames,ms});
+  const settle=async(frames,ms=DT)=>p.evaluate(({frames,ms})=>{ for(let i=0;i<frames;i++) window.__vclock.step(ms);
+    if(!window.__glc && window.povWorld && povWorld()){ window.__glc=document.querySelector('canvas[data-engine]'); if(window.__glc) window.__keep(); } },{frames,ms});   // (the 3D canvas found before the first frame)
   return {shoot, settle, count:()=>n};
 }
 // a card's alpha over [a, z] seconds with 0.4 s fades
@@ -132,4 +140,13 @@ function encode(dir, file){
   execSync(`ffmpeg -y -loglevel error -framerate ${FPS} -i ${dir}/f%05d.jpg -c:v libx264 -preset slow -crf 18 -pix_fmt yuv420p -movflags +faststart ${file}`);
   execSync(`ffmpeg -y -loglevel error -i ${file} -vf "select='not(mod(n\\,15))',scale=320:-1,tile=6x6" -frames:v 1 ${file.replace(/\.mp4$/,'-sheet.jpg')}`);
 }
-module.exports={open,startCapture,encode,ease,cardAt,FPS,DT,OUT};
+// A page element (the interface the capture hides) as an overlay image at its own place: the hiding lifted for the grab.
+async function grabOverlay(p, sel){
+  const r = await p.evaluate(sel => { const st = document.getElementById('__hide'), t = st.textContent; st.textContent = ''; window.__hideWas = t;
+    const el = document.querySelector(sel); if (!el) return null; const b = el.getBoundingClientRect(); return { x: b.left, y: b.top, w: b.width, h: b.height }; }, sel);
+  if (!r || !r.w) { await p.evaluate(() => { document.getElementById('__hide').textContent = window.__hideWas; }); return null; }
+  const png = await (await p.$(sel)).screenshot({ omitBackground: true });
+  await p.evaluate(() => { document.getElementById('__hide').textContent = window.__hideWas; });
+  return { ...r, src: 'data:image/png;base64,' + png.toString('base64') };
+}
+module.exports={open,startCapture,encode,grabOverlay,ease,cardAt,FPS,DT,OUT};

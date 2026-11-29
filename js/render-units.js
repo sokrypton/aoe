@@ -1037,6 +1037,9 @@ function cartRig2D(h, pose, tc){
 // down), stone (in the sling), rock (the frame tipping on its rear wheels, rad), shift (rolled, art px), roll (the
 // wheels' turn), wreck (charred, the arm down). Returns [{ prism (8 corners, index x·4 + y·2 + z) | rod | wheel | ball }].
 const TREB_ROLL = 4.5;   // the wheels' turn (rad) per tile rolled
+// The trebuchet's size: its art px (trebParts) ×TREB_K in both views — the machine, its shadow, its throw and its stone
+// (its walking body: pathfinding.js WALK_BODY, written out for the sim — keep them in step).
+const TREB_K = 1.9;
 const TREB_ARM = [26, 8], TREB_REST = 230 * Math.PI / 180, TREB_AXLE = 28, TREB_HANG = [5.5, 7], TREB_SLING = 6, TREB_STONE = 3;   // (the stone's radius: in the sling, in flight)
 function trebParts(tc, pose){
   const W = pose.wreck, s = W ? 1 : Math.max(0, Math.min(1, pose.s || 0)), out = [];
@@ -1227,7 +1230,7 @@ function trebRelease(){
 // never pass through each other (the frames, the arm and its weight between them, the wheels), so the nearer always
 // paints over — then by its true depth toward the eye, its height included (a leg on a rail is nearer than the rail).
 function trebRig2D(h, pose, tc){
-  const k = projKit(h), K = 1.5, m = (x, y, z) => [x * K, y * K, z * K], cuts = L => Math.max(1, Math.ceil(L / 4));
+  const k = projKit(h), K = TREB_K, m = (x, y, z) => [x * K, y * K, z * K], cuts = L => Math.max(1, Math.ceil(L / 4));
   const depth3 = p => k.depth(p[0] * K, p[2] * K) + p[1] * K / Math.SQRT2, across = z => k.depth(0, z * K) * 1000;
   const lerp = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t), avg = P => P.reduce((a, v) => a.map((c, i) => c + v[i] / P.length), [0, 0, 0]);
   // a prism: its outline, then each face it shows — shaded by which way it really faces (up: the top; else lit turned to
@@ -1342,9 +1345,16 @@ const UNIT_SHADOW = {
   // unlike foot units whose feet sit ~6px above it. Goes through the same
   // rotated ground-oval path so its diagonal facings cast a tilted shadow.
   ram:{len:0.62,wid:0.34,yoff:1.5},
-  trebuchet:{len:0.74,wid:0.42,yoff:1.5},   // (its base and wheels: trebParts ×1.5)
+  trebuchet:{len:0.74*TREB_K/1.5,wid:0.42*TREB_K/1.5,yoff:1.5},   // (its base and wheels: trebParts ×TREB_K)
   tradecart:{len:0.7,wid:0.32,yoff:1.5}
 };
+// A unit drawn long (a body in WALK_BODY, or a rider): its shadow an oval along its heading over the whole body, centred
+// between its front and back — the body the sim spaces it by (walkBody, js/pathfinding.js), so both views and the spacing
+// agree. fwd: the oval's centre ahead of the anchor (tiles); len / wid: its half-axes. Foot units: UNIT_SHADOW.
+function bodyShadow(e){
+  if (!WALK_BODY[e.utype] && !isMountedUnit(e.utype)) return null;
+  const [f, b, w] = walkBody(e); return { fwd: (f - b) / 2, len: (f + b) / 2 * 0.85, wid: Math.max(0.2, w * 1.1) };   // (side-on, a narrower one read as a line)
+}
 // A grounded contact shadow: an oval lying on the iso ground plane,
 // oriented to the unit's heading. Drawn by mapping the canvas into ground
 // space (columns = the two iso tile axes, exactly toIso) then filling a
@@ -1368,28 +1378,9 @@ function drawUnitShadow(e, sx, sy){
   if(e.utype==='ram' && (e.dir===3 || e.dir===7)) yoff = -1.5;
   X.transform(HALF_TW, HALF_TH, -HALF_TW, HALF_TH, sx, sy + yoff);
   X.rotate(ta);
-  if (e.utype === 'tradecart') {
-    // TWO shadows for the recentered rig: one under the bed (behind the
-    // anchor), one under the ox (ahead of it). The rig's recentering is a
-    // SCREEN-space shift, so the offsets are fixed screen px converted to
-    // tile units per facing (a tile-unit along the facing projects ~36px
-    // on the diagonals but ~45px on E/W — one tile constant sat off-center
-    // on SE/SW).
-    let fxv = Math.cos(ta), fyv = Math.sin(ta);
-    let slen = Math.hypot(fxv*HALF_TW - fyv*HALF_TW, fxv*HALF_TH + fyv*HALF_TH) || 1;
-    // the head-on basis compresses the facing axis (|u|=0.55), so the
-    // drawn rig only shifts ~55% as far on S/N — match it
-    const faceOnView = e.dir === 1 || e.dir === 5; // S/N — forward is the view axis
-    let ulen = faceOnView ? 0.55 : 1;
-    for (const [px, l, w2] of [[-22*ulen, 0.42, 0.30], [11.5*ulen, 0.30, 0.24]]) {
-      X.save(); X.translate(px/slen, 0); X.scale(l, w2);
-      X.beginPath(); X.arc(0, 0, 1, 0, Math.PI * 2); X.fill();
-      X.restore();
-    }
-    X.restore();
-    return;
-  }
-  X.scale(f.len, f.wid);
+  const bs = e.utype === 'dragon' ? null : bodyShadow(e);
+  if (bs) { X.translate(bs.fwd, 0); X.scale(bs.len, bs.wid); }
+  else X.scale(f.len, f.wid);
   X.beginPath(); X.arc(0, 0, 1, 0, Math.PI * 2); X.fill();
   X.restore();
 }
@@ -1800,6 +1791,16 @@ const GRIP_OUT = 3.6;
 const VIL_RATE = { split: 0.021, chop: 0.022, saw: 0.034, mine: 0.021, build: 0.03, repair: 0.034, farm: 0.019, plow: 0.03, forage: 0.019, butcher: 0.036, fight: 0.042, idle: 0.0085 };
 // a work cycle's phase on the clock clk (authored ticks: pov3d's aTick, the 2D's animTick), each villager offset
 const villagerWorkPhase = (e, k, clk) => { const r = clk * VIL_RATE[k] + e.id * 0.37; return ((r % 1) + 1) % 1; };
+// The axe lands as the chop's phase wraps (as the 3D's updateTreeHits): chips off the bark, and the tree it bit jolts
+// (treeHits2D: tile → the blow's art time and the side it leans to; drawTreeEntity shakes it). Viewer-only.
+const _chopPh2D = new Map(), treeHits2D = new Map();
+function chopBlow2D(e, t){
+  const last = _chopPh2D.get(e.id); _chopPh2D.set(e.id, t);
+  if (last == null || t >= last || window._maskDraw || !(e.gatherX >= 0)) return;
+  const dx = e.gatherX - e.x, dy = e.gatherY - e.y;
+  treeHits2D.set(e.gatherX + ',' + e.gatherY, { at: artNow(), side: (dx - dy) >= 0 ? 1 : -1 });   // (away from the chopper, on screen)
+  spawnParticles(e.gatherX + 0.5 - dx * 0.25, e.gatherY + 0.5 - dy * 0.25, '#c9a15e', 5, 0.035, 1.6);
+}
 const WALK_TILES = { walk: 0.62, carry: 0.62, barrow: 0.66, plow: 0.5, flee: 1.0 }; // ground covered per stride cycle
 
 // chop: a horizontal sweep (how a real axe fells a trunk) — wound back and a
@@ -1944,7 +1945,9 @@ function villagerAction(e, stride, clk){
     // (a hauler on its way to drop it — task 'return' — keeps it in hand right up to the throw, the last step too)
     // (the wheelbarrow for a long haul only — its trip's end BARROW_HAUL tiles or more from where it gathered: chosen per
     // trip, so a load never jumps between the head and the barrow on the way; a short one rides on the head)
-    if (e.carrying > 0 && !farmWalk && (e.path.length > 0 || e.task === 'return')) { const end = e.path[e.path.length - 1];
+    // (taskless too — a steered villager walked to the drop: on its last step into place the load vanished from its hands
+    // and came back for the throw, a throw before the throw)
+    if (e.carrying > 0 && !farmWalk && (e.path.length > 0 || e.task === 'return' || !e.task)) { const end = e.path[e.path.length - 1];
       const haul = end && e.gatherX >= 0 && Math.hypot(end.x - e.gatherX, end.y - e.gatherY) >= BARROW_HAUL;
       kind = up('wheelbarrow') && haul ? 'barrow' : 'carry'; opt.load = villagerLoad(e); }
     else if (farmWalk && up('heavy_plow')) kind = 'plow';
@@ -1959,6 +1962,8 @@ function villagerAction(e, stride, clk){
   else if (e.target) atSite = inActionRange(e);
   let kind = 'idle';
   if (e.task === 'return' && e.carrying > 0) { opt.load = villagerLoad(e); return { kind: 'carry', t: 0.25, opt }; } // at the drop, the load still in hand till the throw
+  // steered, arms full at its resource: done till the player banks it (updateGatherTask) — held up, no blows, no chips
+  if (e.possessed && e.carrying >= e.carryMax && (GATHER_TASKS[e.task] || (!e.task && e.target))) { opt.load = villagerLoad(e); return { kind: 'carry', t: 0.25, opt }; }
   if ((e.task || e.target) && atSite) {
     if (e.task === 'chop') { const felled = e.gatherX >= 0 && map[e.gatherY] && map[e.gatherY][e.gatherX].res <= 60; // a cut tree lies felled: split the trunk on the ground
       kind = felled ? 'split' : up('bow_saw') ? 'saw' : 'chop'; opt.up = { double: up('double_bit_axe') }; }
@@ -1968,7 +1973,9 @@ function villagerAction(e, stride, clk){
     else if (e.task === 'forage') kind = 'forage';
     else if (!e.task && e.target) { const tg = entitiesById.get(e.target); kind = tg && tg.utype === 'sheep_carcass' ? 'butcher' : 'fight'; }
   } else if (e.carrying > 0) { opt.load = villagerLoad(e); return { kind: 'carry', t: 0.25, opt }; } // waiting with a load
-  return { kind, t: villagerWorkPhase(e, kind, clk), opt };
+  const t = villagerWorkPhase(e, kind, clk);
+  if (kind === 'chop') chopBlow2D(e, t);
+  return { kind, t, opt };
 }
 // death (drawCorpse's staged sequence, in the round), by age in ms: struck —
 // the head and shoulders snap back, arms flung out; the knees buckle and the

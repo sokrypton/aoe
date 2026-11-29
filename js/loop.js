@@ -416,7 +416,7 @@ function separateUnits(){
     if(e.type==='unit'&&!e.garrisonedIn&&e.utype!=='sheep_carcass')units.push(e);
   }
   let sep=0.08;
-  let minDist=0.5;
+  // each pair kept its two bodies apart (standRadius, js/pathfinding.js: two foot units 0.5, as ever)
   // Per-unit flag computed once, not per PAIR — recomputing it (with an
   // entitiesById lookup) in the pair loop is n²/2 work per tick.
   // Skip units working IN PLACE on a fixed tile (resource gather, construction)
@@ -455,7 +455,7 @@ function separateUnits(){
     arr.push(i);
   }
   // (made once per pass, not per overlapping pair: d, the pair's distance, passed in)
-  let lanePush=(mover,stander,sdx,sdy,d)=>{
+  let lanePush=(mover,stander,sdx,sdy,d,minDist)=>{
     // sdx/sdy = stander - mover. Heading from the mover's next waypoint.
     let n=mover.path[0];
     let hx=n.x-mover.x, hy=n.y-mover.y;
@@ -471,7 +471,7 @@ function separateUnits(){
     let a=units[i], b=units[j];
     let aGathering=gathering[i], bGathering=gathering[j];
     let dx=a.x-b.x, dy=a.y-b.y;
-    let d2=dx*dx+dy*dy;
+    let d2=dx*dx+dy*dy, minDist=standRadius(a)+standRadius(b);
     if(d2>=minDist*minDist)return;
     let d=Math.sqrt(d2);
     if(d<minDist&&d>0.01){
@@ -491,12 +491,12 @@ function separateUnits(){
       // ignoreUnits=true: the overlapping units being separated must not
       // count each other's block-grid entries as walls.
       if(a.path.length===0&&!aGathering){
-        let lp=b.path.length>0?lanePush(b,a,dx,dy,d):null;
+        let lp=b.path.length>0?lanePush(b,a,dx,dy,d,minDist):null;
         let nax=lp?a.x+lp.x:a.x+px, nay=lp?a.y+lp.y:a.y+py;
         if(walkable(Math.round(nax),Math.round(nay),a.id,true)){a.x=nax;a.y=nay;}
       }
       if(b.path.length===0&&!bGathering){
-        let lp=a.path.length>0?lanePush(a,b,-dx,-dy,d):null;
+        let lp=a.path.length>0?lanePush(a,b,-dx,-dy,d,minDist):null;
         let nbx=lp?b.x+lp.x:b.x-px, nby=lp?b.y+lp.y:b.y-py;
         if(walkable(Math.round(nbx),Math.round(nby),b.id,true)){b.x=nbx;b.y=nby;}
       }
@@ -514,8 +514,8 @@ function separateUnits(){
     }
   };
   for(let i=0;i<units.length;i++){
-    let cx=units[i].x|0, cy=units[i].y|0;
-    for(let ndy=-1;ndy<=1;ndy++)for(let ndx=-1;ndx<=1;ndx++){
+    let cx=units[i].x|0, cy=units[i].y|0, nr=Math.ceil(standRadius(units[i])+STAND_R_MAX);   // (a big body reaches past the next cell)
+    for(let ndy=-nr;ndy<=nr;ndy++)for(let ndx=-nr;ndx<=nr;ndx++){
       let gx=cx+ndx, gy=cy+ndy;
       if(gx<0||gy<0||gx>=MAP||gy>=MAP)continue;
       let arr=cells[gx+gy*MAP];

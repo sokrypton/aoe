@@ -574,6 +574,9 @@ function drawTreeEntity(x,y,part=null){
     let sway = Math.sin(windPhase) * 0.035;
     let gust = Math.max(0, Math.sin(animTick * 0.004 - (x + y) * 0.07) - 0.4) * 0.16;
     totalSway = sway + gust;
+    // an axe's blow (treeHits2D, render-units): a jolt away from the chopper, settling — the 3D trunk's own shake
+    const hit = treeHits2D.get(x + ',' + y), ht = hit ? (artNow() - hit.at) / 1000 : 9;
+    if (ht < 1.2) totalSway += hit.side * 0.09 * Math.exp(-ht * 3.2) * Math.sin(ht * 26);
   }
 
   // Initialize fell tick for falling tree animation — treeFellTicks
