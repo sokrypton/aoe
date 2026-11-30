@@ -299,10 +299,12 @@ gl_Position = projectionMatrix * mvPosition;`;
     f.fow = true; m.onBeforeCompile = f; m.customProgramCacheKey = () => 'sea-deep';   // (its own veil, not the land's fog texture)
     sea = new THREE.Mesh(merged(fr), m); sea.renderOrder = -1.5; sea.frustumCulled = false; scene.add(sea);   // (over the black void, under the ground and its ring)
   }
-  // each frame: the waves' clock; the veil
-  function updateSea(){
+  // each frame: the waves' clock
+  function updateSea(){ if (sea) seaU.seaT.value = performance.now() / 1000; }
+  // the veil past the map's edge: with the land's fog (refreshGround, on its cadence) — a frame of its own, the sea
+  // unfogged ahead of the land beside it
+  function updateSeaVeil(){
     if (!sea) return;
-    seaU.seaT.value = performance.now() / 1000;
     const V = fogVeil(); seaU.veilOn.value = V ? 1 : 0;
     if (V) { if (!veilTex || veilTex.image !== V.c) { if (veilTex) veilTex.dispose(); veilTex = new THREE.CanvasTexture(V.c); veilTex.magFilter = veilTex.minFilter = THREE.NearestFilter; veilTex.generateMipmaps = false; veilTex.ver = -1; }
       if (veilTex.ver !== V.ver) { veilTex.ver = V.ver; veilTex.needsUpdate = true; }
@@ -427,7 +429,7 @@ gl_Position = projectionMatrix * mvPosition;`;
       if (bshadow.parent !== scene) scene.add(bshadow);
       bshadow.geometry.dispose(); bshadow.geometry = new THREE.BufferGeometry(); bshadow.geometry.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); bshadow.visible = pos.length > 0; }
     if (!art) groundTex.needsUpdate = true; else if (art.ver !== groundArtVer) { groundArtVer = art.ver; if (!groundSubUpload(art.dirty)) groundTex.needsUpdate = true; art.dirty = []; }
-    fowTex.needsUpdate = true;
+    fowTex.needsUpdate = true; updateSeaVeil();
   }
 
   // a mend landed (render-terrain's ground workers): into the texture now, not at the next static refresh
