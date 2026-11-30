@@ -1474,6 +1474,31 @@ function updateFog() {
       else if (row[x] === 2) row[x] = 1;
     }
   }
+  updateSeaFog();
+}
+// The sea past the map's edge (the map an island) under the fog as the land is: a ring SEA_FOG_M tiles wide, each tile
+// 0 unexplored / 1 explored / 2 in sight, lit by the same sight disks the land's are (visStamps: the viewer's team and
+// those that share its sight). Viewer-only (never read by the sim, not saved); past the ring nothing sees: black.
+const SEA_FOG_M = 20;
+let seaFog = null;   // { n: MAP, of: the fog it goes with, g: Uint8Array (MAP + 2M)², ver }
+function updateSeaFog(){
+  const M = SEA_FOG_M, N = MAP + 2 * M;
+  if (!seaFog || seaFog.n !== MAP || seaFog.of !== fog) seaFog = { n: MAP, of: fog, g: new Uint8Array(N * N), ver: 0, lit: 0 };
+  const g = seaFog.g;
+  if (window.fogDisabled) { if (seaFog.lit !== -1) { g.fill(2); seaFog.lit = -1; seaFog.ver++; } return; }
+  if (!visStamps) return;
+  const aloof = t => !!(teamControllers[t] && teamControllers[t].aloof);
+  const sees = t => t === myTeam || (sameSide(t, myTeam) && !aloof(t) && !aloof(myTeam));
+  let lit = 0, was = seaFog.lit;
+  if (was) for (let i = 0; i < g.length; i++) if (g[i] === 2) g[i] = 1;   // (out of sight: explored)
+  for (const st of visStamps.values()) { const s = st.s, cx = st.cx, cy = st.cy;
+    if (cx - s >= 0 && cy - s >= 0 && cx + s < MAP && cy + s < MAP || !sees(st.t)) continue;   // (a disk inside the map lights no sea)
+    const offs = sightOffsets(s);
+    for (let i = 0; i < offs.length; i += 2) { const tx = cx + offs[i], ty = cy + offs[i + 1];
+      if (tx >= 0 && ty >= 0 && tx < MAP && ty < MAP || tx < -M || ty < -M || tx >= MAP + M || ty >= MAP + M) continue;
+      g[(ty + M) * N + tx + M] = 2; lit++; } }
+  if (lit || was) seaFog.ver++;
+  seaFog.lit = lit;
 }
 
 // ---- Deterministic per-team visibility (SIM state) ----

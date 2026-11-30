@@ -21,7 +21,7 @@
   const CROWN_BIT = 8;
   let unrevealed = false;   // the world view opened, its first frame not drawn yet (window.world3D waits for it)
   let fadeIn = false;       // that first frame fades up (a match opening in 3D)
-  let renderer, scene, camera, groundTex, groundData, groundMesh, groundFor = null, fowTex, fowData, SKY, VOID;
+  let renderer, scene, camera, groundTex, groundData, groundMesh, groundFor = null, fowTex, fowData, SKY, VOID, SKY_H;
   const solids = new Map(), mats = new Map(), animals = new Map(); // animals: id → 3D sheep/bear
   let unitBox = null, unitRod = null;
   let pip, titleEl, followId = null, raf = 0, lastStatic = 0, staticAt = null, frame = 0;
@@ -85,7 +85,7 @@
     renderer.setPixelRatio(Math.min(isMobile ? 1.5 : 3, window.devicePixelRatio || 1)); // full res on desktop (below it, edges pixelate vs 2D); capped on phones, full screen gets heavy
     pip.insertBefore(renderer.domElement, pip.firstChild);
     scene = new THREE.Scene();
-    SKY = new THREE.Color('#9fc8e6'); VOID = new THREE.Color('#000000');
+    SKY = new THREE.Color('#9fc8e6'); VOID = new THREE.Color('#000000'); SKY_H = new THREE.Color(SKY_HORIZON);
     scene.background = SKY;
     scene.fog = new THREE.Fog(SKY.clone(), RANGE * 0.45, RANGE);
     camera = new THREE.PerspectiveCamera(70, 1.6, 0.05, RANGE + 6);
@@ -227,32 +227,86 @@ gl_Position = projectionMatrix * mvPosition;`;
     m.customProgramCacheKey = () => k0 + '|screen-hull';
     return m;
   }
-  // A sky of puffy clouds (the tree crowns' idiom: clustered puffs, flat
-  // undersides) round the horizon. They ride with the camera like a distant
-  // sky, drift slowly on aTick, and skip the distance haze. Fixed layout.
-  let clouds = null;
+  // The sky, behind a unit or through its eyes (the map camera looks down on the ground: beyond the map stays black, as
+  // 2D): a dome riding with the camera — deep blue overhead, a pale haze at the horizon the far ground fades into — and
+  // puffy white clouds round it (the tree crowns' idiom: clustered puffs, flat undersides), drifting on aTick. Fixed
+  // layout; skips the fog of war and the haze (a ShaderMaterial isn't patched; the clouds opt out).
+  const SKY_TOP = '#4f9be0', SKY_HORIZON = '#cfe6f5';
+  // (the sky only through a unit's eyes with the fog of war off; a scripted camera can force it on or off: __pov3dCam {sky})
+  let clouds = null, skyDome = null, skyForce = null;
   function initClouds(){
+    const sm = new THREE.ShaderMaterial({ side: THREE.BackSide, depthWrite: false, depthTest: false, fog: false,
+      uniforms: { top: { value: new THREE.Color(SKY_TOP) }, hor: { value: new THREE.Color(SKY_HORIZON) } },
+      vertexShader: 'varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+      fragmentShader: 'uniform vec3 top; uniform vec3 hor; varying vec3 vDir; void main(){ float k = pow(smoothstep(0.0, 0.6, vDir.y), 0.75); gl_FragColor = vec4(mix(hor, top, k), 1.0);\n#include <colorspace_fragment>\n}' });
+    skyDome = new THREE.Mesh(new THREE.SphereGeometry(30, 32, 16), sm); skyDome.renderOrder = -1e4; skyDome.frustumCulled = false; scene.add(skyDome);
     clouds = new THREE.Group();
     let seed = 7;
     const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-    // Barely there: a shade lighter than the sky (#9fc8e6), shading all but
-    // flattened by the emissive lift — a hint of cloud, not a feature.
-    // Opaque, so overlapping puffs stay one shape (see-through showed seams).
-    const m = noHill(new THREE.MeshLambertMaterial({ color: '#b3d4ec', emissive: '#86b0d2', emissiveIntensity: 0.6, fog: false }));
-    for (let i = 0; i < 8; i++) {
-      const puffs = [], n = 3 + Math.floor(rnd() * 3), w = 2.2 + rnd() * 2.8;
-      for (let k = 0; k < n; k++) {
-        const r = 0.7 + rnd() * 0.8, x = (k / (n - 1) - 0.5) * w;
-        puffs.push(new THREE.SphereGeometry(r, 10, 7).translate(x, (rnd() - 0.3) * 0.6, (rnd() - 0.5) * 1.2));
-      }
-      const cloud = new THREE.Mesh(merged(puffs), m);
-      const a = i / 8 * 2 * Math.PI + rnd() * 0.6, d = 24 + rnd() * 4; // inside the far plane (RANGE + 6), low near the horizon
-      cloud.position.set(Math.cos(a) * d, 3.5 + rnd() * 2.5, Math.sin(a) * d);
-      cloud.rotation.y = -a + Math.PI / 2; // long side across the view
-      cloud.scale.set(1, 0.55, 1);         // flattened, with a flat-ish underside
+    // white, lit from above (a cool shade underneath), lifted so they read bright against the blue; opaque, so the
+    // overlapping puffs stay one shape
+    const m = noHill(new THREE.MeshLambertMaterial({ color: '#ffffff', emissive: '#b9d2ea', emissiveIntensity: 0.55, fog: false }));
+    const skip = function(){}; skip.fow = true; m.onBeforeCompile = skip;   // (no fog of war: a cloud over unexplored ground isn't dark)
+    for (let i = 0; i < 11; i++) {
+      const puffs = [], n = 4 + Math.floor(rnd() * 3), w = 3 + rnd() * 3.5;
+      for (let k = 0; k < n; k++) { const u = k / (n - 1) - 0.5, r = (0.75 + rnd() * 0.5) * (1.25 - Math.abs(u)) * (w / 4);   // (bigger in the middle: a heaped top)
+        puffs.push(new THREE.SphereGeometry(r, 12, 8).translate(u * w, r * 0.45, (rnd() - 0.5) * 1.1)); }
+      const g = merged(puffs), pos = g.attributes.position;
+      for (let v = 0; v < pos.count; v++) if (pos.getY(v) < 0) pos.setY(v, pos.getY(v) * 0.2);   // (a flat underside)
+      g.computeVertexNormals();
+      const cloud = new THREE.Mesh(g, m);
+      const a = i / 11 * 2 * Math.PI + rnd() * 0.4, d = 22 + rnd() * 5;   // inside the dome and the far plane (RANGE + 6)
+      cloud.position.set(Math.cos(a) * d, 5 + rnd() * 4.5, Math.sin(a) * d);
+      cloud.rotation.y = -a + Math.PI / 2;   // long side across the view
+      cloud.scale.set(1, 0.7, 1);
       clouds.add(cloud);
     }
     scene.add(clouds);
+  }
+
+  // The sea past the map (the map an island): the ground's own picture paints it out to ART_M tiles (render-terrain
+  // groundArt — the ground mesh wears the ring); past that, the deep checker on out past any view. Over both, the waves
+  // rolling in and the fog's veil past the map's edge (render-terrain fogVeil — the 2D's): SEA_GLSL. Viewer-only (the
+  // waves ride the render clock).
+  let sea = null, veilTex = null;
+  const seaU = { seaT: { value: 0 }, seaN: { value: 0 }, seaPx: { value: 32 }, veilT: { value: null }, veilOn: { value: 0 }, veilM: { value: 0 }, veilN: { value: 1 },
+    cDp0: { value: null }, cDp1: { value: null }, cFoam: { value: null } };
+  const SEA_GLSL_PARS = `varying vec2 vSea; uniform float seaT, seaN, seaPx, veilOn, veilM, veilN; uniform sampler2D veilT; uniform vec3 cDp0, cDp1, cFoam;
+    float sHash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+    float sNoise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+      return mix(mix(sHash(i), sHash(i + vec2(1, 0)), f.x), mix(sHash(i + vec2(0, 1)), sHash(i + vec2(1, 1)), f.x), f.y); }`;
+  // (q: the ground art's pixel there; sd: tiles out past the map's edge — the sea's only: on the land it does nothing)
+  const SEA_GLSL = () => `
+          vec2 q = (floor(vSea * seaPx) + 0.5) / seaPx;
+          float sd = max(max(-q.x, q.x - seaN), max(-q.y, q.y - seaN));
+          if (sd > 0.0) {
+            float wn = sNoise(q / 1.6) * 0.75 + sNoise(q * 1.9) * 0.25;   // (the waves rolling in, wandering as the coast does — 2D: drawSeaWaves)
+            if (sd > ${(SEA_SHALLOW[0] + 0.25).toFixed(2)} + (wn - 0.5) * ${SEA_SHALLOW[1].toFixed(2)} && sd < ${SEA_WAVE_OUT.toFixed(1)} && fract((sd + (wn - 0.5) * 1.5 + seaT * ${SEA_WAVE_V.toFixed(2)}) / ${SEA_WAVE_GAP.toFixed(2)}) < ${SEA_WAVE_W.toFixed(3)})
+              diffuseColor.rgb = mix(diffuseColor.rgb, cFoam, 0.22);
+            if (veilOn > 0.5) { vec2 vu = vec2((floor(vSea.x) + 0.5 + veilM) / veilN, 1.0 - (floor(vSea.y) + 0.5 + veilM) / veilN);   // (the veil: black till seen, shaded once out of sight; past it, black)
+              diffuseColor.rgb *= any(lessThan(vu, vec2(0.0))) || any(greaterThan(vu, vec2(1.0))) ? 0.0 : 1.0 - texture2D(veilT, vu).a; } }`;
+  const seaVert = sh => sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vSea;').replace('#include <project_vertex>', '#include <project_vertex>\nvSea = (modelMatrix * vec4(transformed, 1.0)).xz;');
+  function buildSea(){
+    if (sea) { scene.remove(sea); sea.geometry.dispose(); }
+    const rgb = c => new THREE.Color().setRGB(c[0] / 255, c[1] / 255, c[2] / 255, THREE.SRGBColorSpace);
+    seaU.seaN.value = MAP; seaU.seaPx.value = GROUND_PX; seaU.cDp0.value = rgb(TOON_DEEP[0]); seaU.cDp1.value = rgb(TOON_DEEP[1]); seaU.cFoam.value = rgb(TOON_FOAM);
+    const P = 240, fr = [[-P, -P, MAP + 2 * P, P], [-P, MAP, MAP + 2 * P, P], [-P, 0, P, MAP], [MAP, 0, P, MAP]]
+      .map(([x, z, w, d]) => new THREE.PlaneGeometry(w, d).rotateX(-Math.PI / 2).translate(x + w / 2, 0, z + d / 2));
+    const m = noHill(new THREE.MeshBasicMaterial({ color: '#ffffff', depthWrite: false }));
+    const f = function(sh){ Object.assign(sh.uniforms, seaU); sh.vertexShader = seaVert(sh);
+      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\n' + SEA_GLSL_PARS)
+        .replace('#include <color_fragment>', '#include <color_fragment>\n{ vec2 q0 = (floor(vSea * seaPx) + 0.5) / seaPx; diffuseColor.rgb = mod(floor(q0.x) + floor(q0.y), 2.0) > 0.5 ? cDp1 : cDp0; }' + SEA_GLSL()); };
+    f.fow = true; m.onBeforeCompile = f; m.customProgramCacheKey = () => 'sea-deep';   // (its own veil, not the land's fog texture)
+    sea = new THREE.Mesh(merged(fr), m); sea.renderOrder = -1.5; sea.frustumCulled = false; scene.add(sea);   // (over the black void, under the ground and its ring)
+  }
+  // each frame: the waves' clock; the veil
+  function updateSea(){
+    if (!sea) return;
+    seaU.seaT.value = performance.now() / 1000;
+    const V = fogVeil(); seaU.veilOn.value = V ? 1 : 0;
+    if (V) { if (!veilTex || veilTex.image !== V.c) { if (veilTex) veilTex.dispose(); veilTex = new THREE.CanvasTexture(V.c); veilTex.magFilter = veilTex.minFilter = THREE.NearestFilter; veilTex.generateMipmaps = false; veilTex.ver = -1; }
+      if (veilTex.ver !== V.ver) { veilTex.ver = V.ver; veilTex.needsUpdate = true; }
+      seaU.veilT.value = veilTex; seaU.veilM.value = V.m; seaU.veilN.value = V.n; }
   }
 
   // Explored-but-unseen dims every object as it dims the ground (2D darkens buildings, trees and ore there): each
@@ -287,22 +341,43 @@ gl_Position = projectionMatrix * mvPosition;`;
     if (typeof groundArt === 'function') { groundTex = new THREE.CanvasTexture(groundArt().c); groundTex.magFilter = THREE.NearestFilter; groundTex.anisotropy = 8; }   // (its pixels crisp up close, as the 2D's)
     else groundTex = new THREE.DataTexture(groundData, MAP, MAP);
     groundTex.colorSpace = THREE.SRGBColorSpace;
-    const geo = new THREE.PlaneGeometry(MAP, MAP, MAP, MAP);   // (a vertex a tile corner: the hills lift them — initHills)
+    const AM = typeof ART_M !== 'undefined' && groundTex.isCanvasTexture ? ART_M : 0, GN = MAP + 2 * AM;   // (the picture: the map and its sea ring — render-terrain groundArt)
+    const geo = new THREE.PlaneGeometry(GN, GN, GN, GN);   // (a vertex a tile corner: the hills lift them — initHills)
     geo.rotateX(-Math.PI / 2);
     // No depth writes, drawn first: sprite billboards may dip below y=0.
     fowData = new Uint8Array(MAP * MAP * 4);
     fowTex = new THREE.DataTexture(fowData, MAP, MAP); fowTex.magFilter = fowTex.minFilter = THREE.NearestFilter; // crisp tile edges, as 2D
     fowU.value = fowTex; fowN.value = MAP; hookFow();
     const gm = new THREE.MeshBasicMaterial({ map: groundTex, depthWrite: false });
-    gm.onBeforeCompile = sh => { sh.uniforms.fowMap = { value: fowTex };
-      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform sampler2D fowMap;')
-        .replace('#include <map_fragment>', '#include <map_fragment>\nvec4 fowG = texture2D(fowMap, vMapUv); diffuseColor.rgb *= fowG.r * (1.0 + (fowG.b * 255.0 - 128.0) * 0.0055);'); };   // (r: the fog; b: a slope's shade, as the 2D's)
-    gm.customProgramCacheKey = () => 'ground-fow';
+    // (the land's fog read at the map's own tile — the picture's uv, less its ring; past the map's edge: the sea's chunk)
+    gm.onBeforeCompile = sh => { sh.uniforms.fowMap = { value: fowTex }; Object.assign(sh.uniforms, seaU); sh.vertexShader = seaVert(sh);
+      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform sampler2D fowMap;\n' + SEA_GLSL_PARS)
+        .replace('#include <map_fragment>', `#include <map_fragment>
+          // the sea laps: past the map's edge the picture is read shifted to and fro along the shore's normal — its painted
+          // bands slosh (nothing at the edge itself, so the coast stays put)
+          // (the second read only past the edge, its mip level from the pixel's own derivatives, taken before the branch: in a
+          // branch a plain read took the wrong level along the edge — a dotted line of land and sea blended. WebGL1 has no
+          // textureGrad: there, every pixel reads, the shift nought on the land)
+          { vec2 sq = (floor(vSea * seaPx) + 0.5) / seaPx; vec4 o4 = vec4(-sq.x, sq.x - seaN, -sq.y, sq.y - seaN); float ssd = max(max(o4.x, o4.y), max(o4.z, o4.w));
+            vec2 nrm = ssd == o4.x ? vec2(-1.0, 0.0) : ssd == o4.y ? vec2(1.0, 0.0) : ssd == o4.z ? vec2(0.0, -1.0) : vec2(0.0, 1.0);
+            vec2 luv = vMapUv + vec2(nrm.x, -nrm.y) * 0.16 * sin(seaT * 0.9 + (sq.x + sq.y) * 0.35) * smoothstep(0.0, 0.7, ssd) / ${GN.toFixed(1)};
+          #if __VERSION__ >= 300
+            vec2 gdx = dFdx(vMapUv), gdy = dFdy(vMapUv);
+            if (ssd > 0.0) diffuseColor = textureGrad(map, luv, gdx, gdy);
+          #else
+            diffuseColor = texture2D(map, luv);
+          #endif
+          }
+          vec2 fwu = vec2((vMapUv.x * ${GN.toFixed(1)} - ${AM.toFixed(1)}) / ${MAP.toFixed(1)}, 1.0 - ((1.0 - vMapUv.y) * ${GN.toFixed(1)} - ${AM.toFixed(1)}) / ${MAP.toFixed(1)});
+          if (all(greaterThanEqual(fwu, vec2(0.0))) && all(lessThanEqual(fwu, vec2(1.0)))) { vec4 fowG = texture2D(fowMap, fwu); diffuseColor.rgb *= fowG.r * (1.0 + (fowG.b * 255.0 - 128.0) * 0.0055); }   // (r: the fog; b: a slope's shade, as the 2D's)
+          ` + SEA_GLSL()); };
+    gm.customProgramCacheKey = () => 'ground-fow-' + MAP;   // (the map's size is in its code)
     gm.onBeforeCompile.fow = true;
     groundMesh = new THREE.Mesh(geo, gm);
     groundMesh.renderOrder = -1;
     groundMesh.position.set(MAP / 2, 0, MAP / 2);
     scene.add(groundMesh);
+    buildSea();
     // The ground hides what is behind a hill: it writes no depth itself (above), so a copy of it does — unseen, and
     // GROUND_SINK lower, clear of all that lies on or just under the ground (patches, shadows, outline shells).
     const sink = new THREE.MeshBasicMaterial({ colorWrite: false }); sink.onBeforeCompile = function(){}; sink.onBeforeCompile.fow = true;
@@ -363,11 +438,12 @@ gl_Position = projectionMatrix * mvPosition;`;
   function groundSubUpload(boxes){
     const p = renderer.properties.get(groundTex);
     if (!boxes || boxes.length > 32 || !p.__webglTexture || p.__version !== groundTex.version) return false;   // (not up yet, or new: whole)
-    const gl = renderer.getContext(), D = groundArt().d, N = D.width, H = D.height;
+    if (boxes.some(b => !b[4])) return false;
+    const gl = renderer.getContext(), H = groundArt().c.height;
     renderer.state.bindTexture(gl.TEXTURE_2D, p.__webglTexture);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
-    for (const [x, y, w, h] of boxes) { const buf = new Uint8Array(w * h * 4);
-      for (let r = 0; r < h; r++) buf.set(D.data.subarray(((y + r) * N + x) * 4, ((y + r) * N + x + w) * 4), (h - 1 - r) * w * 4);   // (flipped: the texture's row 0 is the picture's last, flipY)
+    for (const [x, y, w, h, src] of boxes) { const buf = new Uint8Array(w * h * 4);   // (each box carries its own pixels: render-terrain _gPut)
+      for (let r = 0; r < h; r++) buf.set(src.subarray(r * w * 4, (r + 1) * w * 4), (h - 1 - r) * w * 4);   // (flipped: the texture's row 0 is the picture's last, flipY)
       gl.texSubImage2D(gl.TEXTURE_2D, 0, x, H - y - h, w, h, gl.RGBA, gl.UNSIGNED_BYTE, buf); }
     if (groundTex.generateMipmaps && groundTex.minFilter !== THREE.NearestFilter && groundTex.minFilter !== THREE.LinearFilter) gl.generateMipmap(gl.TEXTURE_2D);
     return true;
@@ -1495,11 +1571,14 @@ gl_Position = projectionMatrix * mvPosition;`;
     const sg = stalks.map(l => boxBatch(l, 'rod')), eg = ears.map(l => boxBatch(l, 'ear')), stg = boxBatch(stubs, 'rod');
     const Pr = sg[0].attributes.position.count / stalks[0].length, Pe = eg[0].attributes.position.count / ears[0].length;
     geo = tintJoin([[sg[0], WHEAT_GOLD.stalk[0]], [sg[1], WHEAT_GOLD.stalk[1]], [eg[0], WHEAT_GOLD.ear[0]], [eg[1], WHEAT_GOLD.ear[1]], [stg, '#9a7f4a']]);
-    const nv = geo.attributes.position.count, sh = new Float32Array(nv), at = new Float32Array(nv * 3);
+    const nv = geo.attributes.position.count, sh = new Uint8Array(nv), at = new Float32Array(nv * 3);   // (sh: a sheaf's number, +64 its stubble — under 256: bytes)
     { let o = 0; const run = (list, P) => { for (const q of list) { sh.fill(q.sheaf, o, o + P); o += P; } };
       run(stalks[0], Pr); run(stalks[1], Pr); run(ears[0], Pe); run(ears[1], Pe); run(stubs, Pr); }
-    for (let i = 0; i < nv; i++) { at[3 * i] = w / 2; at[3 * i + 1] = h / 2; at[3 * i + 2] = 2; }   // (levelled by its middle, in its own frame)
-    geo.setAttribute('sheaf', new THREE.BufferAttribute(sh, 1)); geo.setAttribute('hillAt', new THREE.BufferAttribute(at, 3));
+    // (levelled by its middle, in its own frame — the same three numbers on every vertex: as bytes when they're whole)
+    const atw = Number.isInteger(w / 2) && Number.isInteger(h / 2) ? new Uint8Array(nv * 3) : at;
+    for (let i = 0; i < nv; i++) { atw[3 * i] = w / 2; atw[3 * i + 1] = h / 2; atw[3 * i + 2] = 2; }
+    geo.setAttribute('sheaf', new THREE.BufferAttribute(sh, 1)); geo.setAttribute('hillAt', new THREE.BufferAttribute(atw, 3));
+    shareVerts(geo);   // (its boxes each their own corners: ~3× fewer shared — 2MB a layout)
     geo.userData.own = false; geo.userData.xz = xz; cropGeos.set(ck, geo); return geo;
   }
   // The farm's standing sheaves as a mask (bit n: sheaf n standing)
@@ -1976,7 +2055,8 @@ gl_Position = projectionMatrix * mvPosition;`;
   // matrices), refilled from the map every STATIC_MS. Trees sway (the art's
   // wind: a per-tree sway plus rolling gusts, bent in the vertex shader),
   // fall when cut, and gold glints twinkle — viewer-only, on aTick.
-  const FEAT_CAP = (2 * (RANGE + 4)) ** 2, SCREEN_X = [Math.SQRT1_2, -Math.SQRT1_2]; // iso screen-x in world
+  // FEAT_CAP: the most a part ever holds (every tile in reach); FEAT_START: what it holds at first — grown by doubling (room)
+  const FEAT_CAP = (2 * (RANGE + 4)) ** 2, FEAT_START = 256, SCREEN_X = [Math.SQRT1_2, -Math.SQRT1_2]; // iso screen-x in world
   // The art's tree (24px trunk, 12px crown) stands only villager-high in true 3D;
   // the trunk is lengthened so the canopy clears a head, the crown grown to match.
   const ART_TREE_H = 24 / HPX, TRUNK_K = 1.8, CROWN_K = 1.5;
@@ -2015,13 +2095,26 @@ gl_Position = projectionMatrix * mvPosition;`;
   }
   // A part: its mesh, and a hull (built at scale s, width w) sharing its instances.
   function part(name, geo, material, s, w, hullMaterial = hullMat){
-    const mesh = new THREE.InstancedMesh(geo, material, FEAT_CAP);
+    const mesh = new THREE.InstancedMesh(geo, material, FEAT_START);
     mesh.count = 0; mesh.frustumCulled = false; scene.add(mesh);
     let hull = null;
     const scr = !(w < HULL); if (!scr) hullMaterial = hullWorldMat;                  // a deliberately fine outline (arrows, berries) keeps its world width
     const hg = s && hullGeometry(geo, s, w, (i, o) => { if (geo.attributes.position.getY(i) < 1e-4 && o.y < 0) o.y = 0; }, scr); // never below its base
-    if (hg) { hull = new THREE.InstancedMesh(hg, hullMaterial, FEAT_CAP); hull.instanceMatrix = mesh.instanceMatrix; hull.count = 0; hull.frustumCulled = false; scene.add(hull); }
-    mesh.userData.feat = name; feat[name] = { mesh, hull, n: 0, tiles: new Int32Array(FEAT_CAP) };
+    if (hg) { hull = new THREE.InstancedMesh(hg, hullMaterial, 1); hull.instanceMatrix = mesh.instanceMatrix; hull.count = 0; hull.frustumCulled = false; scene.add(hull); }
+    mesh.userData.feat = name; feat[name] = { mesh, hull, n: 0, tiles: new Int32Array(FEAT_START) };
+  }
+  // Room for one more in each part given (false: one's full at FEAT_CAP). A part starts at FEAT_START and doubles as a
+  // frame needs: most hold a few dozen (ore, berries, stumps, arrows) — every part at the cap held ~5MB of matrices.
+  function room(...fs){
+    for (const f of fs) { const cap = f.mesh.instanceMatrix.count; if (f.n < cap) continue; if (cap >= FEAT_CAP) return false;
+      const n = Math.min(FEAT_CAP, cap * 2), old = f.mesh, m = new THREE.InstancedMesh(old.geometry, old.material, n);
+      m.instanceMatrix.array.set(old.instanceMatrix.array);
+      if (old.instanceColor) { m.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(n * 3), 3); m.instanceColor.array.set(old.instanceColor.array); }
+      m.count = old.count; m.frustumCulled = false; m.renderOrder = old.renderOrder; m.layers.mask = old.layers.mask; m.userData = old.userData;
+      old.parent.add(m); old.parent.remove(old); old.dispose(); f.mesh = m;
+      if (f.hull) f.hull.instanceMatrix = m.instanceMatrix;   // (the outline rides the same matrices)
+      const t = new Int32Array(n); t.set(f.tiles); f.tiles = t; }
+    return true;
   }
   // Non-indexed copies of posed geometries, merged into one.
   function merged(parts){
@@ -2110,7 +2203,7 @@ gl_Position = projectionMatrix * mvPosition;`;
   let _m, _q, _p, _s, _c, _c2, _e, _e2, FALL_AXIS; // scratch, made once THREE has loaded (initFeatures)
   function put(name, x, y, z, sx, sy, sz, rotY = 0, color){
     const f = feat[name];
-    if (f.n >= FEAT_CAP) return;
+    if (!room(f)) return;
     f.mesh.setMatrixAt(f.n, _m.compose(_p.set(x, y, z), _q.setFromEuler(_e.set(0, rotY, 0)), _s.set(sx, sy, sz)));
     if (color) f.mesh.setColorAt(f.n, _c.set(color));
     f.tiles[f.n++] = putTile;
@@ -2328,14 +2421,14 @@ gl_Position = projectionMatrix * mvPosition;`;
     if (fallers !== fallSent) { let moving = false; SF.n = 0;
     const dir = _e2 = _e2 || new THREE.Vector3(0, 1, 0).applyAxisAngle(FALL_AXIS, -Math.PI / 2); // the way it falls, on the ground
     T.n = C.n = 0;
-    for (const f of fallers) {
+    for (const f of fallers) { if (!room(T, C)) break;
       const u = Math.min(1, (tick - treeFellTicks.get(f.key)) / T30(40)), sc = f.k * (1 + (FIT - 1) * u); if (!(u >= 1)) moving = true;
       const rest = Math.acos(Math.min(1, Math.max(0, (CROWN_R * sc - STUMP_H * f.k) / (TREE_H * sc))));
       const back = Math.max(0, (TREE_H + CROWN_R) * f.k * FIT - 1.05) * u * u;                  // slides with the fall
       _m.compose(_p.set(f.wx - dir.x * back, STUMP_H * f.k, f.wz - dir.z * back), _q.setFromAxisAngle(FALL_AXIS, -rest * u * u), _s.set(sc, sc, sc)); // accelerating, like a real fall
       T.mesh.setMatrixAt(T.n++, _m); C.mesh.setMatrixAt(C.n++, _m);
       // its shadow, as the 2D's (felledTreeShadow: along the fall, from the stump)
-      for (const [a, along, across] of felledTreeShadow(f.k, u)) { if (SF.n >= FEAT_CAP) break;
+      for (const [a, along, across] of felledTreeShadow(f.k, u)) { if (!room(SF)) break;
         _m.compose(_p.set(f.wx + dir.x * a, 0.006, f.wz + dir.z * a), _q.setFromAxisAngle(_s.set(0, 1, 0), Math.atan2(-dir.z, dir.x)), _s.set(2 * along, 1, 2 * across)); SF.mesh.setMatrixAt(SF.n++, _m); }
     }
     for (const f of [T, C]) { f.mesh.count = f.n; f.hull.count = f.n; sendInst(f.mesh, f.n); }
@@ -2377,7 +2470,7 @@ gl_Position = projectionMatrix * mvPosition;`;
     const S = feat.shaft, Hd = feat.head, V = feat.vane, SP = feat.shadowP, TR = feat.streak, dir = _d = _d || new THREE.Vector3(), o = _pa;
     S.n = Hd.n = V.n = SP.n = TR.n = 0;
     for (const p of projectiles) {
-      if (!projVisible(p) || S.n >= FEAT_CAP) continue;
+      if (!projVisible(p) || !room(S, Hd, V, SP, TR)) continue;
       const prog = projProg(p, ahead); projAt(p, prog, P3, o);
       const x = o.x, y = o.y, h = o.h / HPX;
       // its shadow: thrown along the light by its height (projShadowAt, the 2D's); higher, smaller
@@ -2401,7 +2494,7 @@ gl_Position = projectionMatrix * mvPosition;`;
     // on a unit they ride its drawn spot; fading, they sink and shrink away
     tendStuckArrows();
     for (const a of stuckArrows) {
-      if (a.hidden || S.n >= FEAT_CAP) continue;
+      if (a.hidden || !room(S, V)) continue;
       const gx = Math.round(a.x), gy = Math.round(a.y), f = fog[gy] && fog[gy][gx];
       if (f === 2) a.seen = true;
       if (!f || (f === 1 && !a.seen)) continue;
@@ -4704,6 +4797,8 @@ gl_Position = projectionMatrix * mvPosition;`;
   // jag: also sliced into narrow upright strips on one world grid, so a damaged wall's top can break to a jagged line.
   // By SHAPE: the same wall on another tile is the same slabs, moved (the strips' grid, COL, divides a tile, so it
   // moves with them) — a town of one kind of house under fire cuts its walls once, not once a house.
+  // (a frame's builds only — the same wall shape again within it: cleared each frame. Kept, it doubled every slab its
+  // builds hold, and grew with every shape a long game met)
   const thickCache = new Map();
   function thickGeo(faces, D, nMats, jag = false, wallSpec = null){
     if (faces.some(f => f.smooth)) return thickGeoMake(faces, D, nMats, jag, wallSpec);
@@ -4858,6 +4953,39 @@ gl_Position = projectionMatrix * mvPosition;`;
   // the copy shares the geometry; its cut materials are its own (the same programs) on its own uniforms and clip planes.
   // Kept while any building shows one, the oldest unused dropped past SITE_TEMPLATES.
   const siteTemplates = new Map(), SITE_TEMPLATES = 16;
+  // A geometry's equal vertices shared, and the unused dropped (bakePose's merges: every triangle its own corners, and a
+  // part's material bringing all the part's corners — a Town Center's site held ~10× the vertices it draws). The same
+  // triangles, groups and draw order; only the copies go.
+  function shareVerts(geo, q = 1e5){
+    const A = Object.values(geo.attributes), n = geo.attributes.position.count, idx = geo.index ? geo.index.array : null, m = idx ? idx.length : n;
+    let W = 0; for (const a of A) W += a.itemSize;
+    // each vertex its attributes, rounded (1e-5), in one row; a hash of the row finds its equals (a match checked whole).
+    // Only those the triangles use: a merged part's own index can use a few of a shared run's vertices — the rest go too.
+    const Q = new Int32Array(W), P = [], map = new Map(), remap = new Int32Array(n).fill(-1), keep = [], next = [];
+    for (let t = 0; t < m; t++) { const i = idx ? idx[t] : t; if (remap[i] >= 0) continue;
+      let o = 0; for (const a of A) for (let c = 0; c < a.itemSize; c++) Q[o++] = Math.round(a.array[i * a.itemSize + c] * q);
+      let h = 0; for (let c = 0; c < W; c++) h = Math.imul(h ^ Q[c], 2654435761) + c | 0;
+      const j = map.get(h); let found = -1;
+      for (let k = j === undefined ? -1 : j; k >= 0; k = next[k]) { let eq = true; for (let c = 0; c < W; c++) if (P[k * W + c] !== Q[c]) { eq = false; break; } if (eq) { found = k; break; } }
+      if (found < 0) { found = keep.length; keep.push(i); next.push(j === undefined ? -1 : j); map.set(h, found); for (let c = 0; c < W; c++) P.push(Q[c]); }
+      remap[i] = found; }
+    if (!keep.length) keep.push(0);   // (none used: one left, so its bounds aren't empty — three logs a NaN radius)
+    const u = keep.length;
+    // each attribute in the smallest type that holds it near enough: a normal as signed bytes (lighting and the outline's
+    // push want its direction to ~1%), a flag or an id (whole numbers 0..255) as bytes. (Not a colour: as bytes, the
+    // walls' team colour went white)
+    for (const [name, a] of Object.entries(geo.attributes)) {
+      const f32 = a.array instanceof Float32Array && !a.normalized; let kind = 0;   // 0: as it is, 1: signed bytes ±1, 3: whole bytes
+      if (f32 && name === 'normal') kind = 1;
+      else if (f32 && a.itemSize === 1) { kind = 3; for (let j = 0; j < u; j++) { const x = a.array[keep[j]]; if (!(x >= 0 && x <= 255 && x === Math.round(x))) { kind = 0; break; } } }
+      const out = kind === 1 ? new Int8Array(u * a.itemSize) : kind ? new Uint8Array(u * a.itemSize) : new a.array.constructor(u * a.itemSize);
+      for (let j = 0; j < u; j++) for (let c = 0; c < a.itemSize; c++) { const x = a.array[keep[j] * a.itemSize + c];
+        out[j * a.itemSize + c] = kind === 1 ? Math.round(Math.max(-1, Math.min(1, x)) * 127) : x; }
+      geo.setAttribute(name, new THREE.BufferAttribute(out, a.itemSize, kind === 1 || a.normalized)); }
+    const ni = u > 65535 ? new Uint32Array(m) : new Uint16Array(m);
+    for (let t = 0; t < m; t++) ni[t] = remap[idx ? idx[t] : t];
+    geo.setIndex(new THREE.BufferAttribute(ni, 1));
+  }
   function siteTemplate(e, key, hurt){
     const tk = e.btype + '|' + key; let tp = siteTemplates.get(tk);
     if (tp) return tp;
@@ -5497,7 +5625,7 @@ gl_Position = projectionMatrix * mvPosition;`;
           for (let i = 0; i < n; i++) for (let c = 0; c < size; c++) arr[(o + i) * size + c] = A ? A.array[i * A.itemSize + c] : (def[c] || 0);
           o += n; }
         bg.setAttribute(k, new THREE.BufferAttribute(arr, size)); }
-      bg.setIndex(new THREE.BufferAttribute(idx, 1)); bg.computeBoundingSphere();
+      bg.setIndex(new THREE.BufferAttribute(idx, 1)); shareVerts(bg); bg.computeBoundingSphere();   // (each part brought ALL its corners, a material's merge using some: only the used, once)
       bg.userData.baked = true; const mesh = new THREE.Mesh(bg, m); mesh.renderOrder = ro; root.add(mesh);
     }
     for (const { mat: m, ro, parts } of lineGroups.values()) {
@@ -6635,8 +6763,8 @@ gl_Position = projectionMatrix * mvPosition;`;
   window.__povShake = (x, y, mag) => shakeFrom(x + 0.5, y + 0.5, 0.025 * mag);   // (render-fx shakeView: a stone landing)
   // A scripted camera (tools: trailer capture): read or set the world view's orbit and the eye's pitch. Viewer-only.
   window.__pov3dCam = { get: () => ({ yaw: oYaw, pitch: oPitch, dist: oDist, mode, fpPitch, yawEye: yaw, cam: camera && camera.position.toArray() }),
-    // (chaseK: the chase camera's distance; eye: into the followed unit's eyes; blend: the next change's glide, ms)
-    set: o => { if (o.chaseK != null) chaseK = o.chaseK; if (o.eye) zoomIn(true); if (o.blend != null) blendMs = o.blend; if (o.yaw != null) oYaw = o.yaw; if (o.pitch != null) oPitch = o.pitch; if (o.dist != null) oDist = o.dist;
+    // (sky: the sky and clouds on; chaseK: the chase camera's distance; eye: into the followed unit's eyes; blend: the next change's glide, ms)
+    set: o => { if (o.sky != null) skyForce = !!o.sky; if (o.chaseK != null) chaseK = o.chaseK; if (o.eye) zoomIn(true); if (o.blend != null) blendMs = o.blend; if (o.yaw != null) oYaw = o.yaw; if (o.pitch != null) oPitch = o.pitch; if (o.dist != null) oDist = o.dist;
       if (o.mode) mode = o.mode; if (o.fpPitch != null) fpPitch = o.fpPitch; if (o.yawEye != null) yaw = o.yawEye; } };
   // Mouse / drag look arrives as pointer events, at their own uneven rate (not the frame's): each is banked here and
   // paid out over a few frames (LOOK_EASE s), so the view turns evenly instead of in steps.
@@ -6683,10 +6811,11 @@ gl_Position = projectionMatrix * mvPosition;`;
       camera.lookAt(eye.x + cx * pc * 10, h + Math.sin(fpPitch) * 10, eye.y + cy * pc * 10);
     }
     const orbit = mode === 'orbit' || !e, fov = orbit ? ORBIT_FOV : mode === 'chase' ? 55 : isMountedUnit(e.utype) ? 60 : 70;
+    const sky = skyForce != null ? skyForce && !orbit : mode === 'eye' && !!window.fogDisabled, bg = sky ? SKY_H : VOID;   // (the sky behind a unit or through its eyes; the map view keeps black beyond the map, as 2D)
     if (camera.far !== far || camera.fov !== fov) { camera.far = far; camera.fov = fov; camera.updateProjectionMatrix();
       scene.fog.near = orbit ? far * 0.8 : far * 0.45; scene.fog.far = orbit ? far + 20 : far - 6; } // the world view: only a light haze
-    if (scene.background !== VOID) { scene.background = VOID; scene.fog.color = VOID; } // no sky or clouds, in every mode: beyond the map is black, as 2D
-    clouds.visible = false;
+    if (scene.background !== bg) { scene.background = bg; scene.fog.color = bg; }
+    clouds.visible = skyDome.visible = sky; updateSea(); thickCache.clear();
     blendCamera();
     if (camShake > 1e-3) { const t = performance.now() * 0.001;
       camera.position.x += Math.sin(t * 71) * camShake; camera.position.y += Math.sin(t * 93 + 1) * camShake * 0.7; camera.position.z += Math.sin(t * 57 + 2) * camShake;
@@ -6736,7 +6865,7 @@ gl_Position = projectionMatrix * mvPosition;`;
     mark('static');
     animateFeatures(fxDt);
     updateArrows(now);
-    clouds.position.set(camera.position.x, 0, camera.position.z); clouds.rotation.y = aTick * 0.00004;
+    clouds.position.set(camera.position.x, 0, camera.position.z); clouds.rotation.y = aTick * 0.00004; skyDome.position.copy(camera.position);
     animateModels(fxDt); mark('models');
     updateUnits(); for (const m of [villagers, animals, corpseModels]) for (const r of m.values()) standUpright(r.obj); mark('units');
     updateXray(); updateSelection();

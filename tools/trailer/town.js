@@ -62,7 +62,8 @@ async function buildTown(p, {C=45}={}){
                         [C-6,C-9],[C-5,C-9],[C-6,C-8],[C-3,C-8],[C-2,C-8],[C-7,C-12],[C-6,C-12],[C-8,C-13],[C+1,C-6],[C+2,C-5],[C-1,C-6],
                         [C-6,C+8],[C-5,C+9],[C-7,C+10],[C-3,C+10],[C-2,C+9]]) put('HOUSE',x,y);
     // ---- the people, each at their job ----
-    farms.forEach((f,i)=>{ const n=i%3===0?2:1; for(let k=0;k<n;k++) order([unit('villager',f.x+k,f.y-1)],{x:f.x,y:f.y,build:f.id}); });
+    // (one south of the Town Center lies fallow: the walk's way out from under its tents crosses it)
+    farms.forEach((f,i)=>{ if(f.x===C-3&&f.y===C+3) return; const n=i%3===0?2:1; for(let k=0;k<n;k++) order([unit('villager',f.x+k,f.y-1)],{x:f.x,y:f.y,build:f.id}); });
     // woodcutters along the woodline edge, by each camp
     for(const c of lc) if(c) for(let k=0;k<7;k++){ const y=c.y-3+k; let x=C-8; while(x>C-20&&map[y][x].t!==TERRAIN.FOREST) x--; const sx=x+2; if(free(sx,y)) order([unit('villager',sx,y)],{x,y}); }
     // miners at the gold and the stone

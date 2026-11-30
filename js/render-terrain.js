@@ -167,8 +167,6 @@ function drawTileResource(t, x, y, sx, cy){
 // map (tile (x,y)'s top corner = origin + x·(HALF_TW, HALF_TH) + y·(−HALF_TW, HALF_TH)) lands every pixel as its
 // tile's diamond — one drawImage for what was a path fill per tile. The fog overlay is a second such image, laid over
 // the fogged tiles' ore and bushes, and the units shown there.
-let _gnd=null;
-const _rgbOf = new Map();
 // The ground's picture, both views: GROUND_PX pixels a tile, painted once and mended where a tile changes (a tree
 // felled, a farm laid, a building raised or razed). As the old game's: grass with a grain and a slow mottle, bare
 // earth showing through in patches and worn in round the buildings, each running into the next along a speckled,
@@ -183,6 +181,13 @@ const GROUND_WEAR_ON = true;
 // MOCK (the default; ?ground=grain for the old): the cartoon ground of the concept art — flat greens, clean-edged dirt with a darker rim, no grain
 const GROUND_TOON = GROUND_STYLE === 'toon';
 const TOON_GRASS = [98, 168, 58], TOON_GRASS2 = [93, 162, 55], TOON_DIRT = [196, 160, 104], TOON_DIRT2 = [190, 154, 100], TOON_DIRT_IN = [178, 142, 90], TOON_RIM = [138, 104, 62];
+// The coast (the map an island: past its edge is sea — and any water tile): grass, a rim, sand, wet sand, a foam line,
+// shallows; each [tone, its checker shade]. The sea past the map (pov3d buildSea, the 2D's drawSeaBeyond) takes the
+// same water tones, so the two meet seamlessly.
+const TOON_SAND = [[226, 200, 146], [220, 194, 141]], TOON_SAND_IN = [206, 178, 124], TOON_WET = [178, 156, 112], TOON_FOAM = [236, 246, 248],
+  TOON_SHALLOW = [[118, 200, 214], [112, 194, 209]], TOON_SEA = [[70, 156, 210], [66, 150, 204]], TOON_DEEP = [[46, 112, 172], [43, 107, 166]];
+// (the waterline sits SHORE_IN tiles inside a coast's edge, wandering ±SHORE_JIT: past the map's edge it's always water)
+const SHORE_IN = 0.45, SHORE_JIT = 0.36, SHORE_R = 2;
 // A grass or dirt pixel: its tile's shade of the checkerboard (as the old per-tile ground).
 function _toonGrass(px, py){
   return ((Math.floor(px / GROUND_PX) + Math.floor(py / GROUND_PX)) & 1) ? TOON_GRASS2 : TOON_GRASS;   // (a checkerboard: every other tile a shade deeper)
@@ -217,11 +222,17 @@ function _gPaint(A, tx0, ty0, tx1, ty1){   // repaint the tiles tx0..tx1 × ty0.
   const kAt = (x, y) => { const ax = Math.floor(x), ay = Math.floor(y); return K[(ay < 0 ? 0 : ay > MAP - 1 ? MAP - 1 : ay) * MAP + (ax < 0 ? 0 : ax > MAP - 1 ? MAP - 1 : ax)]; };   // (the code of the tile at a point, clamped to the map)
   const J3 = L(1.3, false, 3), J4 = L(1.3, false, 4), P1 = L(6.5, true, 1), P2 = L(2.3, true, 2), P6 = L(1.4, false, 6), E13 = L(2.6, false, 13), G9 = L(3.1, false, 9), G10 = L(4, true, 10);
   const L11 = GROUND_WEAR_ON ? L(2.1, true, 11) : null, L12 = GROUND_WEAR_ON ? L(1.3, false, 12) : null;
+  const C14 = L(1.6, true, 14), C15 = L(1.9, false, 15), wsrc = [];   // (the coast's wander; the water tiles near a tile)
   const PAL = [0, 1, 2, 3, 4, 5, 6, 7].map(_gKind), FOREST = TERRAIN.FOREST, BERRIES = TERRAIN.BERRIES, FARM = TERRAIN.FARM, GOLD = TERRAIN.GOLD, STONE = TERRAIN.STONE, GRASS = TERRAIN.GRASS;
   // tile by tile: what wears the ground near it — the built tiles and deposits within reach — is gathered once a tile,
   // not looked for again at each of its pixels
   for (let ty = ty0; ty <= ty1; ty++) for (let tx = tx0; tx <= tx1; tx++) {
-  src.length = 0;
+  src.length = 0; wsrc.length = 0;
+  // the coast: near the map's edge (past it, sea) or near a water tile
+  const nearEdge = tx < SHORE_R || ty < SHORE_R || tx >= MAP - SHORE_R || ty >= MAP - SHORE_R;
+  for (let y = ty - SHORE_R; y <= ty + SHORE_R; y++) for (let x = tx - SHORE_R; x <= tx + SHORE_R; x++) {
+    if (x >= 0 && y >= 0 && x < MAP && y < MAP && (K[y * MAP + x] & 7) === TERRAIN.WATER) wsrc.push(x, y); }
+  const coast = nearEdge || wsrc.length > 0;
   if (GROUND_WEAR_ON) for (let y = ty - R; y <= ty + R; y++) for (let x = tx - R; x <= tx + R; x++) { if (x < 0 || y < 0 || x >= MAP || y >= MAP) continue;
     const k = K[y * MAP + x], ore = (k & 7) === GOLD || (k & 7) === STONE, w = k & 8 ? W : k & 64 ? FIELD : ore ? ORE : 0; if (w) src.push(x, y, w); }
   for (let py = ty * G; py < (ty + 1) * G; py++) { const j = py - py0, wy = (py + 0.5) / G;
@@ -257,8 +268,25 @@ function _gPaint(A, tx0, ty0, tx1, ty1){   // repaint the tiles tx0..tx1 × ty0.
       if (GROUND_TOON) c = m > 0.5 ? (m < 0.62 ? TOON_DIRT_IN : _toonDirt(px, py)) : m > 0.4 ? TOON_RIM : _toonGrass(px, py);   // (dirt inside a darker rim, a shade at its edge; grass in two tones)
       else c = m > 0.62 ? GROUND_DIRT : m > 0.44 ? GROUND_THIN : m > 0.27 ? GROUND_STRAW : m > 0.1 ? GROUND_DRY : c;
     }
+    // the coast, as a patch's edge is drawn: a wandering line cut into bands — grass, a rim, sand, wet sand, foam, then
+    // shallows (flat, as the sea beyond: no mottle on the water) — the waterline SHORE_IN inside the edge of the water
+    let flat = false;
+    if (coast) {
+      let d = nearEdge ? Math.min(wx, wy, MAP - wx, MAP - wy) : 9;   // (past the map's edge: negative, tiles out)
+      for (let q = 0; q < wsrc.length; q += 2) { const x = wsrc[q], y = wsrc[q + 1];
+        const dx = Math.max(x - wx, 0, wx - x - 1), dy = Math.max(y - wy, 0, wy - y - 1), dd = Math.sqrt(dx * dx + dy * dy); if (dd < d) d = dd; }
+      const dj = d - SHORE_IN + ((C14(i, j) - 0.5) * 0.75 + (C15(i, j) - 0.5) * 0.25) * SHORE_JIT * 2, odd = ((Math.floor(px / G) + Math.floor(py / G)) & 1);
+      // the water: shallows, sea, deep by how far past the map's edge (sd) — the band edges wandering with the coast's own
+      if (dj < 0) { const sd = -d, wn = C14(i, j) * 0.75 + C15(i, j) * 0.25;
+        c = (sd < SEA_SHALLOW[0] + (wn - 0.5) * SEA_SHALLOW[1] ? TOON_SHALLOW : sd < SEA_OPEN[0] + (wn - 0.5) * SEA_OPEN[1] ? TOON_SEA : TOON_DEEP)[odd]; flat = true; }
+      else if (dj < 0.07) { c = TOON_FOAM; flat = true; }
+      else if (dj < 0.17) c = TOON_WET;
+      else if (dj < 0.58) c = TOON_SAND[odd];
+      else if (dj < 0.66) c = TOON_SAND_IN;
+      else if (dj < 0.73) c = GROUND_TOON ? TOON_RIM : GROUND_DIRT;
+    }
     // the grain, a blade-scale mottle, and a slow drift from lush to dry
-    const lum = (GROUND_TOON ? 1 + (G10(i, j) - 0.5) * 0.1 : 1 + (h - 0.5) * 0.17 + (G9(i, j) - 0.5) * 0.16 * (0.4 + 0.6) + (G10(i, j) - 0.5) * 0.14), o = ((py - OY) * NW + px - OX) * 4;
+    const lum = flat ? 1 : (GROUND_TOON ? 1 + (G10(i, j) - 0.5) * 0.1 : 1 + (h - 0.5) * 0.17 + (G9(i, j) - 0.5) * 0.16 * (0.4 + 0.6) + (G10(i, j) - 0.5) * 0.14), o = ((py - OY) * NW + px - OX) * 4;
     D[o] = c[0] * lum; D[o + 1] = c[1] * lum; D[o + 2] = c[2] * lum; D[o + 3] = 255;   // (the array clamps to 255 itself)
   } } }
 }
@@ -274,11 +302,12 @@ function _gCode(x, y, old){
 // colour. False where there are no workers (the picture is painted here, as before).
 let _gWorkers = null, _gJob = 0;   // (_gJob: each painting's own number — a late block of an earlier one is dropped)
 // GROUND_BLOCK: tiles a side a worker paints at a go; GROUND_NEAR: tiles from the camera that count as in view
-const GROUND_BLOCK = 12, GROUND_NEAR = 20;
+const GROUND_BLOCK = 12, GROUND_NEAR = 20;   // (also the size of a block painted here, with no workers)
 function _gPaintAway(A){
   if (typeof Worker === 'undefined' || typeof Blob === 'undefined' || MAP * GROUND_PX < 600) return false;
   if (!_gWorkers) { try {
-    const consts = { TERRAIN, GROUND_DIRT, GROUND_THIN, GROUND_STRAW, GROUND_DRY, GROUND_SOIL, GROUND_SPENT, GROUND_WEAR, GROUND_WEAR_ON, GROUND_TOON, TOON_GRASS, TOON_GRASS2, TOON_DIRT, TOON_DIRT2, TOON_DIRT_IN, TOON_RIM };
+    const consts = { TERRAIN, GROUND_DIRT, GROUND_THIN, GROUND_STRAW, GROUND_DRY, GROUND_SOIL, GROUND_SPENT, GROUND_WEAR, GROUND_WEAR_ON, GROUND_TOON, TOON_GRASS, TOON_GRASS2, TOON_DIRT, TOON_DIRT2, TOON_DIRT_IN, TOON_RIM,
+      TOON_SAND, TOON_SAND_IN, TOON_WET, TOON_FOAM, TOON_SHALLOW, TOON_SEA, TOON_DEEP, SHORE_IN, SHORE_JIT, SHORE_R, SEA_SHALLOW, SEA_OPEN };
     const src = Object.entries(consts).map(([k, v]) => 'const ' + k + ' = ' + JSON.stringify(v) + ';').join('\n') + '\nlet MAP, GROUND_PX, _PAL, _K, _id; const _gKind = t => _PAL[t];\nconst _gHash = ' + _gHash + ';\n' + _gLayer + '\n' + _toonGrass + '\n' + _toonDirt + '\n' + _gPaint
       // (a job's map codes come once a worker; then its blocks, each painted into a buffer of its own and handed back)
       + '\nonmessage = e => { const m = e.data; if (m.K) { MAP = m.MAP; GROUND_PX = m.G; _PAL = m.PAL; _K = m.K; _id = m.id; return; } if (m.id !== _id) return;'
@@ -289,30 +318,29 @@ function _gPaintAway(A){
   } catch (err) { _gWorkers = []; } }
   if (!_gWorkers.length) return false;
   // till then: each tile its kind's colour
-  const G = GROUND_PX, PAL = [0, 1, 2, 3, 4, 5, 6, 7].map(_gKind), n = _gWorkers.length, id = (A.id = ++_gJob);
+  const G = GROUND_PX, M = ART_M, PAL = [0, 1, 2, 3, 4, 5, 6, 7].map(_gKind), n = _gWorkers.length, id = (A.id = ++_gJob);
+  A.x.fillStyle = 'rgb(' + TOON_SEA[0] + ')'; A.x.fillRect(0, 0, A.c.width, A.c.height);   // (the sea ring, till painted)
   for (let y = 0; y < MAP; y++) for (let x = 0; x < MAP; x++) { const k = A.kind[y * MAP + x], t = k & 7, odd = (x + y) & 1;
     // (the cartoon ground: the checkerboard it will be — green, or tan where something is built or mined — so it only gains its patches)
     const c = GROUND_TOON ? (k & 64 ? GROUND_SOIL : k & 24 || t === TERRAIN.GOLD || t === TERRAIN.STONE ? (odd ? TOON_DIRT2 : TOON_DIRT) : odd ? TOON_GRASS2 : TOON_GRASS)
       : k & 64 ? GROUND_SOIL : k & 16 || t === TERRAIN.GOLD || t === TERRAIN.STONE ? GROUND_DIRT : PAL[t === TERRAIN.FOREST || t === TERRAIN.BERRIES || t === TERRAIN.FARM ? TERRAIN.GRASS : t];
-    A.x.fillStyle = 'rgb(' + (c[0] | 0) + ',' + (c[1] | 0) + ',' + (c[2] | 0) + ')'; A.x.fillRect(x * G, y * G, G, G); }
+    A.x.fillStyle = 'rgb(' + (c[0] | 0) + ',' + (c[1] | 0) + ',' + (c[2] | 0) + ')'; A.x.fillRect((x + M) * G, (y + M) * G, G, G); }
   // The order: ground the player has explored first (the rest is under the veil: nobody sees it painted), nearest the
   // camera first. The ones in view show at once; the 3D ground's texture (one upload of the whole picture a version)
   // takes those together, then the rest when all are in.
   const c = fromIso(camDX(), camDY()), B = GROUND_BLOCK, blocks = [];
   const seen = (x0, y0, x1, y1) => { if (window.fogDisabled) return true; for (let y = y0; y <= y1; y++) { const r = fog[y]; if (r) for (let x = x0; x <= x1; x++) if (r[x]) return true; } return false; };
-  for (let y = 0; y < MAP; y += B) for (let x = 0; x < MAP; x += B) { const x1 = Math.min(MAP, x + B) - 1, y1 = Math.min(MAP, y + B) - 1;
+  for (let y = -M; y < MAP + M; y += B) for (let x = -M; x < MAP + M; x += B) { const x1 = Math.min(MAP + M, x + B) - 1, y1 = Math.min(MAP + M, y + B) - 1;
     blocks.push({ x0: x, y0: y, x1, y1, seen: seen(x, y, x1, y1), d: Math.hypot((x + x1) / 2 - c.x, (y + y1) / 2 - c.y) }); }
   blocks.sort((a, b) => (b.seen - a.seen) || (a.d - b.d) || (a.y0 - b.y0) || (a.x0 - b.x0));
   for (const b of blocks) b.near = b.seen && b.d < GROUND_NEAR + B / 2;
   if (!blocks.some(b => b.near)) blocks[0].near = true;
   let near = blocks.filter(b => b.near).length;
   A.away = blocks.length;
-  const N = MAP * G;
   _gWorkers.forEach(w => { w.onmessage = e => { const m = e.data; if (_gart !== A || m.id !== A.id) return;   // (a new match since: dropped)
-    const nw = (m.tx1 - m.tx0 + 1) * G, rows = (m.ty1 - m.ty0 + 1) * G, buf = new Uint8ClampedArray(m.buf);
-    for (let r = 0; r < rows; r++) A.d.data.set(buf.subarray(r * nw * 4, (r + 1) * nw * 4), ((m.ty0 * G + r) * N + m.tx0 * G) * 4);
-    A.x.putImageData(A.d, 0, 0, m.tx0 * G, m.ty0 * G, nw, rows);
-    if (m.mend) { if (A.dirty) A.dirty.push([m.tx0 * G, m.ty0 * G, nw, rows]); A.ver++;
+    const nw = (m.tx1 - m.tx0 + 1) * G, rows = (m.ty1 - m.ty0 + 1) * G;
+    _gPut(A, (m.tx0 + M) * G, (m.ty0 + M) * G, nw, rows, new Uint8ClampedArray(m.buf), m.mend);   // (in the picture: past its sea ring)
+    if (m.mend) { A.ver++;
       const q = A.pend.shift(); if (q) _gShown(A, ...q);   // (worker 0 mends in order: the oldest posted is this one)
       if (window.onGroundMended) window.onGroundMended(); return; }   // (the 3D ground takes it now, not at its next refresh)
     A.away--; if (m.near && --near === 0 || A.away === 0) { A.ver++; A.dirty = null; } }; });
@@ -329,12 +357,28 @@ function _gShown(A, x0, y0, x1, y1, K){ for (let y = y0; y <= y1; y++) A.shown.s
 // Is a farm's field in the ground's picture yet? (placed, its mend may still be in a worker: till then the field's own
 // art lays its earth)
 function groundShowsField(e){ const A = _gart; return !!(A && A.shown && A.shown[e.y * MAP + e.x] & 64); }
+// Tiles tx0..tx1 × ty0..ty1 painted into a buffer of their own and put on the picture (no copy of the whole is kept: the
+// canvas holds it — a medium map's picture is 44MB). mend: a change, for the 3D ground's next upload.
+function _gBlock(A, tx0, ty0, tx1, ty1, mend){
+  const G = GROUND_PX, nw = (tx1 - tx0 + 1) * G, rows = (ty1 - ty0 + 1) * G, B = { kind: A.kind, ox: tx0 * G, oy: ty0 * G, nw, d: { data: new Uint8ClampedArray(nw * rows * 4) } };
+  _gPaint(B, tx0, ty0, tx1, ty1); _gPut(A, (tx0 + ART_M) * G, (ty0 + ART_M) * G, nw, rows, B.d.data, mend);
+}
+// A painted block onto the picture at pixel (px, py); a mend's kept, with its pixels, for the 3D ground's next upload
+// (pov3d groundSubUpload) — past 32 it'll take the whole picture, so they're dropped then.
+function _gPut(A, px, py, nw, rows, buf, mend){
+  A.x.putImageData(new ImageData(buf, nw, rows), px, py);
+  if (mend && A.dirty) { if (A.dirty.length >= 32) A.dirty = null; else A.dirty.push([px, py, nw, rows, buf]); }
+}
+// The ground's picture: the map and the sea round it, ART_M tiles a side (the map an island), GROUND_PX a tile — its pixel
+// (0, 0) is tile (−ART_M, −ART_M). One picture for land, coast and sea, in both views: 2D lays it, 3D wears it.
+const ART_M = 7;
 function groundArt(){
-  if (!_gart || _gart.n !== MAP || _gart.map !== map) { const c = document.createElement('canvas'); c.width = c.height = MAP * GROUND_PX; const x = c.getContext('2d');
-    _gart = { n: MAP, map, c, x, d: x.createImageData(c.width, c.height), kind: new Uint16Array(MAP * MAP), ver: 0 };
+  if (!_gart || _gart.n !== MAP || _gart.map !== map) { const G = GROUND_PX, M = ART_M, c = document.createElement('canvas'); c.width = c.height = (MAP + 2 * M) * G; const x = c.getContext('2d');
+    _gart = { n: MAP, map, c, x, kind: new Uint16Array(MAP * MAP), ver: 0 };
     for (let y = 0; y < MAP; y++) for (let x2 = 0; x2 < MAP; x2++) _gart.kind[y * MAP + x2] = _gCode(x2, y, 0);
     _gart.shown = _gart.kind.slice(); _gart.pend = [];   // (shown: the codes as painted — a mend in a worker lands later)
-    if (!_gPaintAway(_gart)) { _gPaint(_gart, 0, 0, MAP - 1, MAP - 1); x.putImageData(_gart.d, 0, 0); }
+    if (!_gPaintAway(_gart)) for (let y = -M; y < MAP + M; y += GROUND_BLOCK) for (let x2 = -M; x2 < MAP + M; x2 += GROUND_BLOCK)   // (no workers: here, a block at a time)
+      _gBlock(_gart, x2, y, Math.min(MAP + M, x2 + GROUND_BLOCK) - 1, Math.min(MAP + M, y + GROUND_BLOCK) - 1, false);
     _gart.ver++; _gart.dirty = null; return _gart; }
   const A = _gart, K = A.kind, R0 = GROUND_WEAR_ON ? Math.ceil(GROUND_WEAR) + 1 : 1, ch = []; let x0, y0, x1, y1;
   if (A.away > 0) return A;   // (being painted in the workers: mended once it's all in — the tiles' codes wait till then)
@@ -352,31 +396,74 @@ function groundArt(){
   if (W0) W0.postMessage({ id: A.id, MAP, G: GROUND_PX, PAL: [0, 1, 2, 3, 4, 5, 6, 7].map(_gKind), K: snap });
   for (const b of boxes) { const G = GROUND_PX, R = b[4]; x0 = Math.max(0, b[0] - R); y0 = Math.max(0, b[1] - R); x1 = Math.min(MAP - 1, b[2] + R); y1 = Math.min(MAP - 1, b[3] + R);
     if (W0) { W0.postMessage({ id: A.id, tx0: x0, ty0: y0, tx1: x1, ty1: y1, mend: true }); A.pend.push([x0, y0, x1, y1, snap]); continue; }
-    _gPaint(A, x0, y0, x1, y1); _gShown(A, x0, y0, x1, y1, K); A.x.putImageData(A.d, 0, 0, x0 * G, y0 * G, (x1 - x0 + 1) * G, (y1 - y0 + 1) * G);
-    if (A.dirty) A.dirty.push([x0 * G, y0 * G, (x1 - x0 + 1) * G, (y1 - y0 + 1) * G]); }
+    _gBlock(A, x0, y0, x1, y1, true); _gShown(A, x0, y0, x1, y1, K); }
   if (boxes.length && !W0) A.ver++;
   return A;
 }
+// The sea past the map (the map an island): the ground's own picture paints it out to ART_M tiles (groundArt: shallows,
+// sea, deep in bands whose edges wander with the coast); past that, the deep checker on out of sight. Wave lines roll in
+// over it (2D: drawSeaWaves; 3D: pov3d's shaders, the same constants). Viewer-only.
+const SEA_SHALLOW = [1.3, 1.2], SEA_OPEN = [4.6, 3.0];   // [band edge, its wander] in tiles past the map's edge (the open sea's edge stays inside ART_M)
+// the waves rolling in: tiles a second shoreward, tiles apart, a line's width (of the gap); and how far out they're drawn
+const SEA_WAVE_V = 0.22, SEA_WAVE_GAP = 1.7, SEA_WAVE_W = 0.05, SEA_WAVE_OUT = 12;
+// The fog of war's veil — ONE image for the land and the sea round it, a pixel a tile: black till seen, shaded once out
+// of sight (the land: fog; the sea: seaFog, core.js — lit by the same sight); { c, n: its side in tiles, m: its margin,
+// ver }, null with the fog off. A hill's tiles are clear here (drawHillGround veils them, lifted). 2D lays it; 3D's ground
+// reads it past the map's edge.
+let _veil = null;
+function fogVeil(){
+  if (window.fogDisabled || typeof seaFog === 'undefined' || !seaFog || seaFog.n !== MAP) return null;
+  const M = SEA_FOG_M, N = MAP + 2 * M;
+  if (!_veil || _veil.n !== N) { const c = document.createElement('canvas'); c.width = c.height = N; const x = c.getContext('2d'); _veil = { n: N, m: M, c, x, d: x.createImageData(N, N), ver: 0 }; }
+  const V = _veil, g = seaFog.g, D = V.d.data; let changed = false;
+  for (let j = 0; j < N; j++) { const y = j - M, fr = fog[y];
+    for (let i = 0; i < N; i++) { const x = i - M, k = (j * N + i) * 4; let a;
+      if (x >= 0 && y >= 0 && x < MAP && y < MAP) { const f = fr ? fr[x] : 0; a = !f ? 255 : elevAny && hillTile(x, y) ? 0 : f === 1 ? 140 : 0; }
+      else { const v = g[j * N + i]; a = v === 2 ? 0 : v ? 140 : 255; }
+      if (D[k + 3] !== a) { D[k + 3] = a; changed = true; } } }
+  if (changed) { V.x.putImageData(V.d, 0, 0); V.ver++; }
+  return V;
+}
+let _seaDeep = null;
+function drawSeaBeyond(o){
+  if (!_seaDeep) { _seaDeep = document.createElement('canvas'); _seaDeep.width = _seaDeep.height = 2; const dx = _seaDeep.getContext('2d');
+    for (let j = 0; j < 2; j++) for (let i = 0; i < 2; i++) { dx.fillStyle = 'rgb(' + TOON_DEEP[(i + j) & 1] + ')'; dx.fillRect(i, j, 1, 1); } }
+  X.save(); X.transform(HALF_TW, HALF_TH, -HALF_TW, HALF_TH, Math.round(o.sx), Math.round(o.sy)); X.imageSmoothingEnabled = false;
+  X.fillStyle = X.createPattern(_seaDeep, 'repeat'); X.fillRect(-MAP * 4, -MAP * 4, MAP * 9, MAP * 9);   // (1 px a tile)
+  X.restore();
+}
+// the waves as lines sliding shoreward, each a little wavy, a shade lighter
+function drawSeaWaves(o){
+  X.save(); X.transform(HALF_TW, HALF_TH, -HALF_TW, HALF_TH, Math.round(o.sx), Math.round(o.sy));
+  const t = performance.now() / 1000, gap = SEA_WAVE_GAP, ph = (t * SEA_WAVE_V) % gap, wob = (a, b) => 0.18 * Math.sin(a * 0.55 + b) + 0.1 * Math.sin(a * 1.3 - b * 0.7);
+  X.strokeStyle = 'rgba(' + TOON_FOAM + ',0.22)'; X.lineWidth = gap * SEA_WAVE_W; X.beginPath();
+  for (let d = SEA_SHALLOW[0] + 0.9 - ph + gap; d < SEA_WAVE_OUT; d += gap) for (let side = 0; side < 4; side++) {
+    let first = true;
+    for (let a = side < 2 ? -d : 0; a <= (side < 2 ? MAP + d : MAP); a += 0.5) {   // (the top and bottom lines run on past the corners; the sides' stop at them)
+      const r = d + wob(a, d * 2.1 + side), x = side < 2 ? a : side === 2 ? -r : MAP + r, y = side === 0 ? -r : side === 1 ? MAP + r : a;
+      if (first) { X.moveTo(x, y); first = false; } else X.lineTo(x, y); } }
+  X.stroke();
+  X.restore();
+}
+// 2D: the veil over all (past it — past the sea's fog ring — nothing sees: black)
+function drawFogVeil(o){
+  const V = fogVeil(); if (!V) return;
+  const M = V.m, F = MAP * 4;
+  X.save(); X.transform(HALF_TW, HALF_TH, -HALF_TW, HALF_TH, Math.round(o.sx), Math.round(o.sy)); X.imageSmoothingEnabled = false;
+  X.drawImage(V.c, -M, -M, V.n, V.n);
+  X.fillStyle = '#000'; X.beginPath();
+  X.rect(-F, -F, MAP + 2 * F, F - M); X.rect(-F, MAP + M, MAP + 2 * F, F - M); X.rect(-F, -M, F - M, MAP + 2 * M); X.rect(MAP + M, -M, F - M, MAP + 2 * M); X.fill();
+  X.restore();
+}
 function drawGround(minX, maxX, minY, maxY){
   if (!map || map.length < MAP) return;   // (a match being set up: MAP already its size, its map not made yet)
-  if (!_gnd || _gnd.n !== MAP) {
-    const mk = () => { const c = document.createElement('canvas'); c.width = MAP; c.height = MAP; const x = c.getContext('2d'); return { c, x, d: x.createImageData(MAP, MAP) }; };
-    _gnd = { n: MAP, base: mk(), fog: mk() };
-  }
-  const g = _gnd.base.d.data, fd = _gnd.fog.d.data, art = true;   // (the painted picture, the unexplored blacked out by the veil; a hill's tiles are drawn lifted, veiled there: drawHillGround)
-  for (let y = 0; y < MAP; y++) { const fr = fog[y], row = map[y]; for (let x = 0; x < MAP; x++) {
-    const i = (y * MAP + x) * 4, f = fr ? fr[x] : 0;
-    if (art) { fd[i] = fd[i + 1] = fd[i + 2] = 0; fd[i + 3] = !f ? 255 : elevAny && hillTile(x, y) ? 0 : f === 1 ? 140 : 0; continue; }
-    if (!f || (elevAny && hillTile(x, y))) { g[i + 3] = 0; fd[i + 3] = 0; continue; }   // (a hill's tiles are drawn lifted, veiled there: drawHillGround)
-    const t = row[x], cols = TCOL[t.t] || TCOL[0], col = cols[(x * 7 + y * 13) % cols.length];
-    let rgb = _rgbOf.get(col); if (!rgb) { rgb = [1, 3, 5].map(k => parseInt(col.slice(k, k + 2), 16)); _rgbOf.set(col, rgb); }
-    g[i] = rgb[0]; g[i + 1] = rgb[1]; g[i + 2] = rgb[2]; g[i + 3] = 255;
-    fd[i] = fd[i + 1] = fd[i + 2] = 0; fd[i + 3] = f === 1 ? 140 : 0;   // (rgba(0,0,0,0.55))
-  } }
-  if (!art) _gnd.base.x.putImageData(_gnd.base.d, 0, 0); _gnd.fog.x.putImageData(_gnd.fog.d, 0, 0);
   // (the map's corner on LEVEL ground: mapToScreen would lift the whole picture by the height of tile 0,0)
-  const o = { sx: W / 2 - camDX(), sy: H / 2 + topH - camDY() }, lay = c => { X.save(); X.transform(HALF_TW, HALF_TH, -HALF_TW, HALF_TH, Math.round(o.sx), Math.round(o.sy)); X.imageSmoothingEnabled = false; X.drawImage(c, 0, 0, MAP, MAP); X.restore(); };   // (crisp: the veil's tiles, the picture's pixels — not smeared)
-  lay(art ? groundArt().c : _gnd.base.c);
+  const o = { sx: W / 2 - camDX(), sy: H / 2 + topH - camDY() }, M = ART_M;
+  const seaInView = minX <= 0 || minY <= 0 || maxX >= MAP - 1 || maxY >= MAP - 1;   // (the view reaches past the map's edge: its sea is drawn)
+  if (seaInView) drawSeaBeyond(o);   // (the deep sea out past the picture's ring)
+  X.save(); X.transform(HALF_TW, HALF_TH, -HALF_TW, HALF_TH, Math.round(o.sx), Math.round(o.sy)); X.imageSmoothingEnabled = false;
+  X.drawImage(groundArt().c, -M, -M, MAP + 2 * M, MAP + 2 * M); X.restore();   // (the picture: the map and its sea ring; crisp)
+  if (seaInView) drawSeaWaves(o);
   // The trees' shadows: an oval under each (as the 3D's), all in ONE fill — a forest's don't pile up into black. Under
   // the veil: a shrouded wood's are dimmed with it. A felled tree's: under its stump, and along it as it goes down and lies.
   X.fillStyle = SHADOW_FILL; X.beginPath();
@@ -398,7 +485,7 @@ function drawGround(minX, maxX, minY, maxY){
     if (typeof drawFoggedUnits === 'function') drawFoggedUnits(minX, maxX, minY, maxY, hill);   // (js/render.js)
   };
   shrouded(elevAny ? false : null);
-  lay(_gnd.fog.c);
+  drawFogVeil(o);
   if (elevAny) {
     // A fogged hill tile is painted in its dimmed colour outright (two see-through layers meeting along an edge leave
     // a hairline, light or dark). Only the few that hold something shown in the shroud — ore, bushes, a unit — are
@@ -440,7 +527,7 @@ function drawHillGround(minX, maxX, minY, maxY, veil, lit){
         X.moveTo(gr(ax, cx), gr(ay, cy)); X.lineTo(gr(px, cx), gr(py, cy)); X.lineTo(gr(qx, cx), gr(qy, cy)); X.closePath(); X.clip();
         const du1 = u1 - u0, dv1 = v1 - v0, du2 = u2 - u0, dv2 = v2 - v0, det = du1 * dv2 - du2 * dv1;
         const a = ((px - ax) * dv2 - (qx - ax) * dv1) / det, c = ((qx - ax) * du1 - (px - ax) * du2) / det, b = ((py - ay) * dv2 - (qy - ay) * dv1) / det, d = ((qy - ay) * du1 - (py - ay) * du2) / det;
-        X.transform(a, b, c, d, ax - a * u0 - c * v0, ay - b * u0 - d * v0); X.drawImage(art, x * G, y * G, G, G, 0, 0, 1, 1); X.restore(); };
+        X.transform(a, b, c, d, ax - a * u0 - c * v0, ay - b * u0 - d * v0); X.drawImage(art, (x + ART_M) * G, (y + ART_M) * G, G, G, 0, 0, 1, 1); X.restore(); };
       tri(tx, ty, rx, ry, bx, by, 0, 0, 1, 0, 1, 1); tri(tx, ty, bx, by, lx, ly, 0, 0, 1, 1, 0, 1);
       const sh = hillShade(x, y); if (sh) add(sh < 0 ? 'rgba(0,0,0,' + (-sh * 0.055).toFixed(3) + ')' : 'rgba(255,255,255,' + (sh * 0.035).toFixed(3) + ')', q);
       if (f === 1 && !lit.has(y * MAP + x)) add('rgba(0,0,0,0.55)', q);

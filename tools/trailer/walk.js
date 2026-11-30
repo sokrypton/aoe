@@ -22,12 +22,14 @@ const OUT_TILES=+(process.env.OUT_TILES||13), WALK=+(process.env.WALK||40), SPEE
     for(const e of entities) if(e.type==='unit'&&e.hp>0&&!e.garrisonedIn&&Math.hypot(e.x-gx,e.y-gy)<11){ e.x=home.x; e.y=home.y; e.fromX=e.x; e.fromY=e.y; e.moveT=0; e.path=[]; e.task=null; e.target=null; }
     // (no Wheelbarrow or Heavy Plow in this town: the crop's reaped by hand with a sickle and carried in the arms)
     window.__noTools=()=>{ teamTechs[0]&=~((1<<UPGRADE_BITS.wheelbarrow)|(1<<UPGRADE_BITS.heavy_plow)); }; __noTools();
-    const h=createUnit('villager',gx,gy,0); h.possessed=true; h.dir=spriteDir(-G.ox,-G.oy); if(typeof setFacingFromDir==='function') setFacingFromDir(h,h.dir);   // (facing the town)
+    const h=createUnit('villager',gx,gy,0); h.female=true; h.possessed=true; h.dir=spriteDir(-G.ox,-G.oy); if(typeof setFacingFromDir==='function') setFacingFromDir(h,h.dir);   // (facing the town)
     const sheep=[[1,1],[-1,1],[1,-1]].map(([a,b])=>createUnit('sheep',gx+a,gy+b,0)).filter(Boolean);
     return {x:gx,y:gy,hero:h.id,sheep:sheep.map(s=>s.id)}; }, {S,OUT:OUT_TILES});
   // the walk: down the trail, through the gate, along the street between the Castle (right) and the army (left), past
   // the Market's corner, to the Town Center's open front (few turns: the view follows the walk)
-  const route=[{x:G.x+3,y:G.y},{x:G.x,y:G.y},{x:C+9,y:C},{x:C+4,y:C-1},{x:C+2,y:C}];
+  // in at the gate, up the street, and across under the Town Center's tarp — clear of the sheep at its door — out past
+  // the farms beyond to the woods
+  const route=[{x:G.x+3,y:G.y},{x:G.x,y:G.y},{x:C+9,y:C},{x:C+4,y:C-1},{x:C,y:C},{x:C-4,y:C+5}];
   console.log('setup', JSON.stringify({town:T.n, gate:G, glade, route}));
   await p.evaluate(gl=>{ setGameSpeed(1); ZOOM=1.4; jumpCameraToTile(gl.x,gl.y); selected=[]; toggleView3D(); }, glade);
   await p.waitForFunction(()=>povWorld(),null,{timeout:60000});
@@ -38,7 +40,7 @@ const OUT_TILES=+(process.env.OUT_TILES||13), WALK=+(process.env.WALK||40), SPEE
   // ---- Shot 1: the glade, just the villager (facing the town), its sheep and the trees; the eye button (the game's own,
   // grabbed off the page before the shot with her selected — the interface coming up mid-shot nudged the layout) is up
   // in the corner, and the pointer drifts to it and clicks: the camera glides in behind her ----
-  await p.evaluate(id=>{ selected=[entitiesById.get(id)]; updateUI(); }, hero);
+  await p.evaluate(id=>{ selected=[entitiesById.get(id)]; updateUI(); __pov3dCam.set({sky:true}); }, hero);   // (the sky: the trailer's, off in the game)
   for(let i=0;i<10;i++) await p.evaluate(()=>window.__vclock.step(33));
   const eyeBtn=await L.grabOverlay(p,'#eye-btn');
   if(eyeBtn) await p.evaluate(o=>{ const img=new Image(); img.src=o.src; window.__overlays=[{img,x:o.x,y:o.y,w:o.w,h:o.h,a:1,press:0}]; }, eyeBtn);
